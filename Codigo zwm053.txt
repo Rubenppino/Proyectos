@@ -1,0 +1,2936 @@
+*----------------------------------------------------------------------*
+*   INCLUDE ZWM046_02                                                     *
+*
+*----------------------------------------------------------------------*
+*      Form  F_BUSCAR_DATOS
+*----------------------------------------------------------------------*
+*       text
+*----------------------------------------------------------------------*
+*  -->  p1        text
+*  <--  p2        text
+*---------------------------------------------------------------------*
+FORM f_buscar_datos.
+
+  DATA: lv_umrez TYPE marm-umrez,
+        lv_umren TYPE marm-umren,
+        lv_idx   TYPE sy-tabix.
+
+  CONSTANTS cnl_m TYPE c VALUE 'M'.
+
+  CLEAR: t_vbak, ti_vbak,ti_vbap, i_salida, t_vbak2.
+  REFRESH: t_vbak,ti_vbap,ti_vbak, i_salida, t_vbak2.
+  CLEAR v_uorigen.
+  CLEAR gv_bloq.
+  v_uorigen = p_msehi.
+
+  SELECT vkorg vtweg auart vbeln audat vdatu kunnr "#EC CI_NO_TRANSFORM
+       INTO TABLE ti_vbak
+       FROM vbak
+       WHERE auart IN s_auart AND
+             vkorg IN s_vkorg AND
+             vdatu IN s_vdatu AND
+             vbtyp = 'C'      AND
+             audat IN s_audat AND
+             vtweg IN s_vtweg AND
+             kunnr IN s_kunnr.
+
+  CHECK sy-subrc = 0. "verifica si encontró datos en la vbak
+
+  SELECT vbeln posnr matnr werks lgort vrkme kwmeng klmeng brgew gewei abgru "#EC CI_NO_TRANSFORM
+         INTO TABLE ti_vbap
+         FROM vbap
+         FOR ALL ENTRIES IN ti_vbak
+         WHERE vbeln =  ti_vbak-vbeln
+         AND matnr IN s_matnr
+         AND werks IN s_werks
+         AND lgort IN s_lgort
+         AND abgru IN s_abgru                               "WM-0206
+         AND prosa NE 'A'.                                 "Calce de reportes
+
+  CHECK NOT ti_vbap[] IS INITIAL.
+
+  SELECT umrez umren matnr meinh
+  FROM marm
+    INTO TABLE ti_marm
+    FOR ALL ENTRIES IN ti_vbap
+      WHERE matnr EQ ti_vbap-matnr
+        AND meinh EQ ti_vbap-vrkme.
+
+  LOOP AT ti_vbap WHERE NOT kwmeng IS INITIAL AND klmeng IS INITIAL.
+
+    lv_idx = sy-tabix.
+    READ TABLE ti_marm INTO DATA(ls_marm) WITH TABLE KEY  matnr = ti_vbap-matnr
+                                                          meinh = ti_vbap-vrkme.
+    IF sy-subrc EQ 0.
+      ti_vbap-klmeng = ti_vbap-kwmeng * ls_marm-umrez / ls_marm-umren.
+      MODIFY ti_vbap INDEX lv_idx.
+    ENDIF.
+  ENDLOOP.
+
+* Seleccion VBFA
+  SELECT  vbelv posnv vbeln posnn vbtyp_n
+    INTO TABLE ti_vbfa
+    FROM vbfa
+    FOR ALL ENTRIES IN ti_vbap
+  WHERE vbelv EQ ti_vbap-vbeln
+    AND posnv EQ ti_vbap-posnr
+    ORDER BY PRIMARY KEY.
+
+  IF sy-subrc = 0.
+
+*Seleccion LTAP
+    SELECT  vbeln                                       "#EC CI_NOFIRST
+      INTO  TABLE ti_ltap
+      FROM ltap
+       FOR ALL ENTRIES IN ti_vbfa
+    WHERE vbeln EQ ti_vbfa-vbeln.
+
+  ENDIF.
+* Seleccion VBUP
+  SELECT vbeln posnr lfgsa
+         INTO TABLE ti_vbup
+         FROM vbup
+         FOR ALL ENTRIES IN ti_vbap
+         WHERE vbeln = ti_vbap-vbeln
+          AND posnr = ti_vbap-posnr.
+  LOOP AT ti_vbap.
+    READ TABLE ti_vbfa INTO DATA(ls_vbfa) WITH KEY vbelv = ti_vbap-vbeln
+                                                   posnv = ti_vbap-posnr
+                                                   BINARY SEARCH.
+
+    IF sy-subrc NE 0.
+      g_sw1 = '0'.
+    ELSE.
+      g_vbeln = ls_vbfa-vbeln.
+      READ TABLE ti_ltap INTO DATA(ls_ltap) WITH KEY vbeln =  g_vbeln.
+      IF sy-subrc = 0.
+        g_vbelnl = ls_ltap-vbeln.
+        g_sw1 = '1'.
+      ENDIF.
+    ENDIF.
+
+    IF g_sw1 = 0.
+
+
+      IF ti_vbap-abgru NE '60' AND ti_vbap-abgru NE s_abgru-low.                       "WM-0214 - 12/07/2015
+        CLEAR t_vbak-lfgsa.
+        READ TABLE ti_vbup INTO DATA(ls_vbup) WITH KEY  vbeln = ti_vbap-vbeln
+                                                        posnr = ti_vbap-posnr.
+
+        IF sy-subrc = 0.
+          t_vbak-lfgsa = ls_vbup-lfgsa.
+        ENDIF.
+        CHECK t_vbak-lfgsa = 'A' OR t_vbak-lfgsa = ' '.
+      ENDIF.
+
+      READ TABLE ti_vbak WITH KEY vbeln = ti_vbap-vbeln.
+      IF sy-subrc = 0.
+        "mueve datos de cab. a T_VBAK
+        MOVE-CORRESPONDING ti_vbak TO t_vbak.
+        "mueve datos de pos. a T_VBAK
+        MOVE-CORRESPONDING ti_vbap TO t_vbak.
+        APPEND t_vbak. "Agrega registro
+        MOVE-CORRESPONDING t_vbak TO t_vbak2.
+        APPEND t_vbak2.
+      ENDIF.
+    ENDIF.                                                  "WM-0220
+  ENDLOOP.
+
+  SORT t_vbak BY vkorg werks matnr ASCENDING.
+  READ TABLE t_vbak INDEX 1.
+  v_werks = t_vbak-werks.
+  v_vkorg = t_vbak-vkorg.
+  v_vtweg = t_vbak-vtweg.
+  vi_matnr = t_vbak-matnr.
+  LOOP AT t_vbak.
+
+    CLEAR: v_cant,v_cant_final,v_basme,v_matnr,v_unit,v_unit2,
+           v_canti_final.
+    IF t_vbak-matnr = vi_matnr.
+      PERFORM f_carga_datos.
+    ELSE.
+      APPEND i_salida.
+      v_werks = t_vbak-werks.
+      v_vkorg = t_vbak-vkorg.
+      v_vtweg = t_vbak-vtweg.
+      vi_matnr = t_vbak-matnr.
+      CLEAR i_salida.
+      PERFORM f_carga_datos.
+    ENDIF.
+  ENDLOOP.
+  APPEND i_salida.
+
+  SELECT lgnum
+    FROM t320
+      INTO p_lgnum UP TO 1 ROWS
+        WHERE werks IN s_werks
+          AND lgort IN s_lgort
+ORDER BY PRIMARY KEY. ENDSELECT.
+
+  DELETE i_salida WHERE matnr IS INITIAL.
+
+ENDFORM.                    " F_BUSCAR_DATOS
+*----------------------------------------------------------------------*
+*      Form  F_CONV_UNIT
+*----------------------------------------------------------------------*
+*       text
+*----------------------------------------------------------------------*
+*  -->  p1        text
+*  <--  p2        text
+*----------------------------------------------------------------------*
+FORM f_conv_unit USING p_matnr p_basme p_cant p_uorigen
+                 CHANGING p_cant_final.
+
+  DATA lv_matnr TYPE matnr.
+
+  CLEAR p_cant_final.
+  "FUNCION DE CONVERSION DE UNIDADES
+  CALL FUNCTION 'CONVERSION_EXIT_CUNIT_INPUT'
+    EXPORTING
+      input          = v_basme
+      language       = sy-langu
+    IMPORTING
+      output         = v_unit2
+    EXCEPTIONS
+      unit_not_found = 1
+      OTHERS         = 2.
+  IF sy-subrc <> 0.
+*   MESSAGE ID SY-MSGID TYPE SY-MSGTY NUMBER SY-MSGNO
+*           WITH SY-MSGV1 SY-MSGV2 SY-MSGV3 SY-MSGV4.
+  ENDIF.
+  SELECT SINGLE matnr FROM marm INTO lv_matnr
+                  WHERE matnr = v_matnr AND
+                        meinh = v_unit2.
+  IF sy-subrc = 0.
+    SELECT SINGLE matnr FROM marm INTO lv_matnr
+                    WHERE matnr = v_matnr AND
+                          meinh = v_uorigen.
+    IF sy-subrc = 0 .
+      CALL FUNCTION 'MD_CONVERT_MATERIAL_UNIT'
+        EXPORTING
+          i_matnr              = v_matnr
+          i_in_me              = v_unit2
+          i_out_me             = v_uorigen
+          i_menge              = v_cant
+        IMPORTING
+          e_menge              = v_cant_final
+        EXCEPTIONS
+          error_in_application = 1
+          error                = 2
+          OTHERS               = 3.
+      IF sy-subrc <> 0.
+*         MESSAGE ID SY-MSGID TYPE SY-MSGTY NUMBER SY-MSGNO
+*                 WITH SY-MSGV1 SY-MSGV2 SY-MSGV3 SY-MSGV4.
+      ENDIF.
+    ENDIF.
+  ENDIF.
+*
+ENDFORM.                    " F_CONV_UNIT
+*&---------------------------------------------------------------------*
+*&      Form  F_carga_datos
+*&---------------------------------------------------------------------*
+*       text
+*----------------------------------------------------------------------*
+*  -->  p1        text
+*  <--  p2        text
+*----------------------------------------------------------------------*
+FORM f_carga_datos.
+
+  DATA : v_sluti LIKE vbap-kwmeng.
+  DATA : v_labst LIKE mard-labst.
+  DATA : v_sluti_cc LIKE vbap-kwmeng.
+  CONSTANTS: lc_zcab TYPE mvke-mtpos VALUE 'ZCAB'.
+  "Codigo de material
+  i_salida-matnr = t_vbak-matnr .
+  i_salida-vkorg = t_vbak-vkorg.
+  i_salida-werks = t_vbak-werks.
+  i_salida-lgort = t_vbak-lgort.
+  ADD t_vbak-brgew TO i_salida-brgew.
+  i_salida-gewei = t_vbak-gewei.
+
+*Descripción de material
+  SELECT SINGLE maktx INTO i_salida-maktx FROM makt
+                      WHERE matnr = t_vbak-matnr
+                      AND   spras = sy-langu.
+*--- DSS - 16/08/2011 - MM-0865 --- inicio
+*Stock libre utilización en almacén
+  CLEAR i_salida-labst.
+  SELECT SINGLE labst INTO i_salida-labst FROM mard
+                        WHERE werks = t_vbak-werks
+                        AND   matnr = t_vbak-matnr
+                        AND   lgort = t_vbak-lgort.
+
+  SELECT SINGLE mtpos FROM mvke INTO @DATA(lv_mtpos)
+                      WHERE matnr EQ @t_vbak-matnr AND
+                            vkorg EQ @t_vbak-vkorg.
+
+*Stock libre utilizado
+  SELECT SUM( labst ) INTO i_salida-sluti FROM mard
+                        WHERE werks = t_vbak-werks
+                        AND   matnr = t_vbak-matnr.
+
+  IF lv_mtpos EQ lc_zcab.
+    REFRESH it_smatn.
+    CALL FUNCTION 'ZMF_MM_CALCULO_SUSTITUCION'
+      EXPORTING
+        i_matnr  = t_vbak-matnr
+        i_werks  = t_vbak-werks
+      IMPORTING
+        e_labst  = i_salida-labst
+        e_sluti  = v_sluti_cc
+      TABLES
+        et_smatn = it_smatn.
+
+    MOVE v_sluti_cc TO i_salida-sluti.
+
+    LOOP AT it_smatn INTO DATA(ls_material).
+      READ TABLE gt_matsust INTO DATA(ls_matsust) WITH KEY matnr = ls_material-matnr
+                                                             smatn2 =  ls_material-smatn2.
+      IF sy-subrc NE 0.
+        MOVE-CORRESPONDING ls_material TO ls_matsust.
+        APPEND ls_matsust TO gt_matsust.
+      ENDIF.
+    ENDLOOP.
+  ENDIF.
+
+  v_cant_final  = t_vbak-klmeng.
+  COMPUTE i_salida-ctped = i_salida-ctped + v_cant_final .
+**--- DSS - 13/01/2014 - WM-0179 --- inicio
+*Reserva
+  CALL FUNCTION 'BAPI_MATERIAL_STOCK_REQ_LIST'
+    EXPORTING
+      material          = t_vbak-matnr
+      plant             = t_vbak-werks
+    IMPORTING
+      mrp_list          = it_mrp_list
+      mrp_control_param = it_mrp_control_param
+      mrp_stock_detail  = it_mrp_stock_detail
+      return            = it_return.
+
+  i_salida-reserva = ( it_mrp_stock_detail-delivery + it_mrp_stock_detail-reservations ).
+* Stock real disponible
+  i_salida-sreal = i_salida-sluti - i_salida-reserva.
+**--- DSS - 13/01/2014 - WM-0179 --- fin
+*Stock en Tránsito
+  SELECT a~werks a~matnr a~loekz a~ebeln a~bstyp a~meins a~wemng a~wamng a~umrez a~umren
+                      a~eindt b~reswk
+     INTO CORRESPONDING FIELDS OF TABLE t_mb_mdbs FROM mb_mdbs AS a
+     INNER JOIN  ekko AS b
+          ON a~ebeln = b~ebeln
+                      WHERE a~matnr = t_vbak-matnr
+                      AND   a~werks = t_vbak-werks
+                      AND   a~loekz = space
+                      AND   b~reswk <> space
+               AND ( a~bstyp = 'F' OR a~bstyp =  'L' ).
+  IF sy-subrc = 0.
+    SORT t_mb_mdbs BY eindt werks matnr ASCENDING.
+    CLEAR i_salida-stran.
+    LOOP AT t_mb_mdbs.
+      IF t_mb_mdbs-wamng  <> t_mb_mdbs-wemng.
+        v_basme = t_mb_mdbs-meins.
+        COMPUTE v_cant = t_mb_mdbs-wamng  - t_mb_mdbs-wemng.
+        v_cant = v_cant * t_mb_mdbs-umrez / t_mb_mdbs-umren.
+
+        COMPUTE i_salida-stran = i_salida-stran +
+                                 v_cant. "v_cant_final .
+      ENDIF.
+    ENDLOOP.
+  ELSE.
+    ADD 0 TO i_salida-stran.
+  ENDIF.
+  IF i_salida-stran < 0.
+    i_salida-stran = 0.
+  ENDIF.
+*
+*Stock Faltante
+  COMPUTE i_salida-sfalt = i_salida-ctped -                             "DSS - 24/08/2011 - MM-0865_2 --- Se comenta 22/01/2014
+           ( i_salida-labst + i_salida-stran ).                         "DSS - 24/08/2011 - MM-0865_2
+  IF i_salida-sfalt < 0.
+    MOVE 0 TO i_salida-sfalt.
+  ENDIF.
+
+  COMPUTE v_valor =  i_salida-labst + i_salida-stran.                   "DSS - 16/08/2011 - MM-0865
+*Semáforo IM
+  IF i_salida-ctped < i_salida-sreal.
+    icon_name = icon_green_light.
+  ELSEIF i_salida-ctped > i_salida-sreal.
+    icon_name = icon_red_light.
+  ELSE.
+    icon_name = icon_yellow_light.
+  ENDIF.
+  i_salida-sem_im =  icon_name.
+**--- DSS - 13/01/2014 - WM-0179 --- fin
+ENDFORM.                    " F_carga_datos
+
+*&---------------------------------------------------------------------*
+*&      Form  F_ALV_PED_CLTE
+*&---------------------------------------------------------------------*
+FORM f_alv_ped_clte.
+
+  DATA: ls_tabcolor TYPE lvc_s_scol,
+        lv_idx      TYPE i.
+
+  DATA: ret          TYPE sy-subrc.
+
+  DATA: lc_field     TYPE string.
+
+  DATA: lv_cont(1) TYPE n,
+        lv_flg.
+
+  FIELD-SYMBOLS: <field>.
+
+  CLEAR gt_salida2. REFRESH gt_salida2.
+  CLEAR gt_salida3. REFRESH gt_salida3.
+
+  LOOP AT t_vbak2 WHERE werks EQ gt_salida-werks AND
+                        matnr EQ gt_salida-matnr.
+
+    MOVE-CORRESPONDING gt_salida TO gt_salida3.
+    MOVE-CORRESPONDING t_vbak2   TO gt_salida3.
+
+    PERFORM calcular_cant_ped CHANGING gt_salida3.
+
+*   Cantidad de Pedido 2
+    PERFORM unit_conv USING gt_salida3-klmeng t_vbak2-matnr p_msehi
+                   CHANGING gt_salida3-kwmeng
+                            ret.
+    IF ret NE 0.
+      gt_salida3-kwmeng = gt_salida3-klmeng.
+    ENDIF.
+
+    SELECT SINGLE name1 INTO gt_salida3-name1
+            FROM kna1
+            WHERE kunnr EQ t_vbak2-kunnr.
+
+    IF gt_salida3-err_dm EQ 'X'.
+
+*     Valido si todos los campos estan vacios
+      CLEAR lv_cont.
+      CLEAR lv_flg.
+
+      DO cc_times TIMES.
+
+        ADD 1 TO lv_cont.
+
+        CONCATENATE cc_c cc_quan lv_cont INTO lc_field.
+
+        ASSIGN COMPONENT lc_field OF STRUCTURE gt_salida3 TO <field>.
+        IF NOT <field> IS INITIAL.
+          lv_flg = 'X'.
+          EXIT.
+        ENDIF.
+
+      ENDDO.
+
+      IF lv_flg NE 'X'. "Estan todos los campos Vacios
+        LOOP AT gt_salida3-tabcolor INTO ls_tabcolor.
+
+          lv_idx = sy-tabix.
+
+          ls_tabcolor-color-col = 6.
+          ls_tabcolor-color-int = 1.
+          ls_tabcolor-color-inv = 1.
+          MODIFY gt_salida3-tabcolor FROM ls_tabcolor INDEX lv_idx.
+        ENDLOOP.
+      ENDIF.
+    ENDIF.
+
+*INICIO: 25.09.2018 - JAMT
+    g_sw1 = '0'.
+
+    SELECT vbeln
+      INTO g_vbeln UP TO 1 ROWS
+      FROM vbfa
+    WHERE vbelv EQ gt_salida3-vbeln
+      AND posnv EQ gt_salida3-posnr
+ORDER BY PRIMARY KEY. ENDSELECT.
+
+    IF sy-subrc NE 0.
+      g_sw1 = '0'.
+    ELSE.
+      SELECT SINGLE vbeln                               "#EC CI_NOFIRST
+        INTO g_vbelnl
+        FROM ltap
+      WHERE vbeln EQ g_vbeln.
+
+      IF sy-subrc EQ 0.
+        g_sw1 = '1'.
+      ENDIF.
+    ENDIF.
+
+    IF g_sw1 = 0.
+*FIN: 25.09.2018 - JAMT
+      APPEND gt_salida3. " ORIGINAL SE DEBE DEJAR
+*INICIO: 25.09.2018 - JAMT
+    ENDIF.
+*FIN: 25.09.2018 - JAMT
+  ENDLOOP.
+
+  CLEAR cquan1.
+  CLEAR cquan2.
+  CLEAR cquan3.
+  CLEAR cquan4.
+  CLEAR cquan5.
+  CLEAR cquan6.
+  CLEAR gt_salida-cquan1.
+  CLEAR gt_salida-cquan2.
+  CLEAR gt_salida-cquan3.
+  CLEAR gt_salida-cquan4.
+  CLEAR gt_salida-cquan5.
+  CLEAR gt_salida-cquan6.
+* INI MOD SYS
+  IF gt_salida-matnr(2) NE 'CC'.
+
+    LOOP AT gt_salida3.
+*      read table gt_salida2.
+      lv_idx = sy-tabix.
+
+      cquan1 = cquan1 + gt_salida3-cquan1.
+      cquan2 = cquan2 + gt_salida3-cquan2.
+      cquan3 = cquan3 + gt_salida3-cquan3.
+      cquan4 = cquan4 + gt_salida3-cquan4.
+      cquan5 = cquan5 + gt_salida3-cquan5.
+      cquan6 = cquan6 + gt_salida3-cquan6.
+
+      gt_salida-cquan1 = cquan1.
+      gt_salida-cquan2 = cquan2.
+      gt_salida-cquan3 = cquan3.
+      gt_salida-cquan4 = cquan4.
+      gt_salida-cquan5 = cquan5.
+      gt_salida-cquan6 = cquan6.
+    ENDLOOP.
+
+    MOVE-CORRESPONDING gt_salida TO gt_salida2.
+    APPEND gt_salida2.
+
+  ELSE.
+    LOOP AT gt_matsust INTO DATA(ls_mat) WHERE matnr EQ gt_salida-matnr.
+      LOOP AT gt_salida2_aux WHERE matnr = ls_mat-smatn2.
+        MOVE-CORRESPONDING gt_salida2_aux TO gt_salida2.
+        APPEND gt_salida2.
+      ENDLOOP.
+    ENDLOOP.
+  ENDIF.
+* END MOD SYS
+
+
+ENDFORM.                    " F_ALV_PED_CLTE
+*&---------------------------------------------------------------------*
+*&      Form  CAMBIO_UNIDAD
+*&---------------------------------------------------------------------*
+FORM cambio_unidad .
+
+  DATA: l_msehi(4) TYPE c,
+        ret        TYPE sy-subrc.
+
+  LOOP AT i_salida.
+
+    PERFORM unit_conv USING i_salida-ctped i_salida-matnr p_msehi
+                   CHANGING i_salida-ctped
+                            ret.
+    PERFORM unit_conv USING i_salida-labst i_salida-matnr p_msehi
+                   CHANGING i_salida-labst
+                            ret.
+    PERFORM unit_conv USING i_salida-sluti i_salida-matnr p_msehi
+                   CHANGING i_salida-sluti
+                            ret.
+    PERFORM unit_conv USING i_salida-stran i_salida-matnr p_msehi
+                   CHANGING i_salida-stran
+                            ret.
+    PERFORM unit_conv USING i_salida-sfalt i_salida-matnr p_msehi            "Se comenta 22/01/2014
+                   CHANGING i_salida-sfalt
+                            ret.
+
+    IF ret EQ 0.
+
+      i_salida-unid1 = p_msehi.
+
+    ELSE.
+      i_salida-unid1 = 'L'.
+    ENDIF.
+
+    MODIFY i_salida.
+  ENDLOOP.
+
+ENDFORM.                    " CAMBIO_UNIDAD
+*&---------------------------------------------------------------------*
+*&      Form  UNIT_CONV
+*&---------------------------------------------------------------------*
+FORM unit_conv  USING    cant_i
+                         matnr
+                         msehi
+                CHANGING cant_o
+                         ret.
+
+  CALL FUNCTION 'MATERIAL_UNIT_CONVERSION'
+    EXPORTING
+      input                = cant_i
+      matnr                = matnr
+      meinh                = msehi
+    IMPORTING
+      output               = cant_o
+    EXCEPTIONS
+      conversion_not_found = 1
+      input_invalid        = 2
+      material_not_found   = 3
+      meinh_not_found      = 4
+      meins_missing        = 5
+      no_meinh             = 6
+      output_invalid       = 7
+      overflow             = 8
+      OTHERS               = 9.
+
+  ret = sy-subrc.
+
+ENDFORM.                    " UNIT_CONV
+*&---------------------------------------------------------------------*
+*&      Form  AGREGAR_WMS
+*&---------------------------------------------------------------------*
+FORM agregar_wms .
+
+  CLEAR gt_lgtyp. REFRESH gt_lgtyp.
+  SELECT lgtyp1 lgtyp2 lgtyp3 lgtyp4 denom altme1 altme2 altme3
+    FROM ztbwm_eval_stock
+      INTO CORRESPONDING FIELDS OF TABLE gt_lgtyp
+        WHERE werks IN s_werks
+          AND lgort IN s_lgort.
+
+  PERFORM seteo_lista_de_campos TABLES gt_fieldcat.
+
+  CALL METHOD cl_alv_table_create=>create_dynamic_table
+    EXPORTING
+      it_fieldcatalog = gt_fieldcat
+    IMPORTING
+      ep_table        = gp_table.
+
+  ASSIGN gp_table->* TO <gt_table>.
+
+ENDFORM.                    " AGREGAR_WMS
+*&---------------------------------------------------------------------*
+*&      Form  LLENAR_TABLA
+*&---------------------------------------------------------------------*
+FORM llenar_tabla .
+
+  DATA: BEGIN OF lt_mlgt OCCURS 0,
+          matnr TYPE mlgt-matnr,
+          lgtyp TYPE mlgt-lgtyp,
+          mamng TYPE mlgt-mamng,
+          rdmng TYPE mlgt-rdmng,
+          meins TYPE mara-meins,
+        END OF lt_mlgt.
+
+  DATA: BEGIN OF lt_mlgn OCCURS 0,
+          matnr TYPE mlgn-matnr,
+          lhmg1 TYPE mlgn-lhmg1,
+          lhme1 TYPE mlgn-lhme1,
+          lhmg2 TYPE mlgn-lhmg2,
+          lhme2 TYPE mlgn-lhme2,
+          lhmg3 TYPE mlgn-lhmg3,
+          lhme3 TYPE mlgn-lhme3,
+        END OF lt_mlgn.
+
+  DATA: BEGIN OF ls_t334t,
+          lgty0 TYPE t334t-lgty0,
+          lgty1 TYPE t334t-lgty1,
+          lgty2 TYPE t334t-lgty2,
+          lgty3 TYPE t334t-lgty3,
+          lgty4 TYPE t334t-lgty4,
+          lgty5 TYPE t334t-lgty5,
+          lgty6 TYPE t334t-lgty6,
+          lgty7 TYPE t334t-lgty7,
+          lgty8 TYPE t334t-lgty8,
+          lgty9 TYPE t334t-lgty9,
+        END OF ls_t334t.
+
+  DATA: BEGIN OF lt_lqua OCCURS 0,
+          matnr TYPE lqua-matnr,
+          lgtyp TYPE lqua-lgtyp,
+          charg TYPE lqua-charg,
+          verme TYPE lqua-verme,
+          meins TYPE lqua-meins,
+          lenum TYPE lqua-lenum,
+          ersda TYPE mcha-ersda,
+          hsdat TYPE mcha-hsdat,
+*INICIO: 25.09.2018 - JAMT
+          menge TYPE lquab-menge,
+          werks TYPE lquab-werks,
+          lgort TYPE lquab-lgort,
+*FIN: 25.09.2018 - JAMT
+        END OF lt_lqua.
+
+
+
+  DATA: BEGIN OF lt_lqua2 OCCURS 0,
+          matnr TYPE lqua-matnr,
+          lgtyp TYPE lqua-lgtyp,
+          charg TYPE lqua-charg,
+          verme TYPE lqua-verme,
+          meins TYPE lqua-meins,
+          lenum TYPE lqua-lenum,
+          ersda TYPE mcha-ersda,
+          hsdat TYPE mcha-hsdat,
+*INICIO: 25.09.2018 - JAMT
+          menge TYPE lquab-menge,
+          werks TYPE lquab-werks,
+          lgort TYPE lquab-lgort,
+          lgpla TYPE lquab-lgpla,
+*FIN: 25.09.2018 - JAMT
+        END OF lt_lqua2.
+
+  DATA: BEGIN OF lt_lqua2_aux OCCURS 0,
+          matnr TYPE lqua-matnr,
+          lgtyp TYPE lqua-lgtyp,
+          charg TYPE lqua-charg,
+          verme TYPE lqua-verme,
+          meins TYPE lqua-meins,
+          lenum TYPE lqua-lenum,
+          ersda TYPE mcha-ersda,
+          hsdat TYPE mcha-hsdat,
+          menge TYPE lquab-menge,
+          werks TYPE lquab-werks,
+          lgort TYPE lquab-lgort,
+          lgpla TYPE lquab-lgpla,
+        END OF lt_lqua2_aux.
+
+  DATA: lt_temp      LIKE lt_lqua OCCURS 0 WITH HEADER LINE,
+        lt_temp2     LIKE lt_lqua2 OCCURS 0 WITH HEADER LINE,
+        cant_lquab   TYPE lquab-menge,
+        lt_temp_part LIKE gt_part_alm OCCURS 0 WITH HEADER LINE,
+        lv_part      LIKE gt_part_alm-cant.
+
+  DATA: BEGIN OF lt_part_alm OCCURS 0,
+          lgtyp TYPE t334t-lgty0,
+          cant  TYPE lqua-verme,
+          meins TYPE lqua-meins,
+        END OF lt_part_alm.
+
+  DATA: BEGIN OF lt_mlgn_2 OCCURS 0,
+          ltkza TYPE mlgn-ltkza,
+          matnr TYPE mlgn-matnr,
+          lgnum TYPE lqua-lgnum,
+        END OF lt_mlgn_2.
+
+  DATA: lv_idx       TYPE i,
+        lv_idx2      TYPE i,
+        lv_idx3      TYPE i,
+        lv_cont      TYPE i,
+        lv_lfimg     TYPE lqua-verme,
+        lv_sacar     TYPE lqua-verme,
+        lv_restar    TYPE lqua-verme,
+        lv_posnr     TYPE lips-posnr,
+        lv_vsola     TYPE ltap-vsola,
+        lv_ask       TYPE string,
+        lv_field(20),
+        lv_conc(1),
+        lv_no,
+        lv_answer.
+
+  DATA: lv_sum TYPE ltap-vsola.
+
+  DATA: lv_ltkza TYPE mlgn-ltkza.
+  DATA: lv_material TYPE matnr.
+
+  FIELD-SYMBOLS: <campo>  TYPE any, "t334t-lgty0,
+                 <campo2> TYPE any. "mlgn-lhmg1.
+
+  DATA: lr_matnr TYPE RANGE OF smatn,
+        ls_matnr LIKE LINE OF lr_matnr.
+  CLEAR gv_err.
+
+  DATA(gt_matsust_aux) = gt_matsust[].
+  DELETE ADJACENT DUPLICATES FROM  gt_matsust_aux COMPARING smatn2.
+  LOOP AT gt_matsust_aux INTO DATA(ls_matsust_aux).
+    ls_matnr-sign = 'I'.
+    ls_matnr-option = 'EQ'.
+    ls_matnr-low = ls_matsust_aux-smatn2.
+    APPEND ls_matnr TO lr_matnr.
+    CLEAR ls_matnr.
+  ENDLOOP.
+
+  IF NOT p_lgnum IS INITIAL.
+
+    CLEAR gt_part_alm. REFRESH gt_part_alm.
+    CLEAR gt_total.    REFRESH gt_total.
+
+    CLEAR lt_mlgt.     REFRESH lt_mlgt.
+    CLEAR lt_mlgn.     REFRESH lt_mlgn.
+
+    SELECT a~matnr a~lgtyp a~mamng a~rdmng b~meins
+      FROM mlgt AS a INNER JOIN mara AS b ON a~matnr EQ b~matnr
+        INTO CORRESPONDING FIELDS OF TABLE lt_mlgt
+          FOR ALL ENTRIES IN i_salida
+            WHERE a~matnr EQ i_salida-matnr
+              AND a~lgnum EQ p_lgnum.
+* BEGIN MOD 30/10/2023
+    SELECT a~matnr a~lgtyp a~mamng a~rdmng b~meins
+          FROM mlgt AS a INNER JOIN mara AS b ON a~matnr EQ b~matnr
+            APPENDING CORRESPONDING FIELDS OF TABLE lt_mlgt
+              FOR ALL ENTRIES IN gt_matsust
+                WHERE a~matnr EQ gt_matsust-smatn2
+                  AND a~lgnum EQ p_lgnum.
+* END  MOD 30/10/2023
+    SELECT matnr lhmg1 lhme1 lhmg2 lhme2 lhmg3 lhme3
+      FROM mlgn
+        INTO CORRESPONDING FIELDS OF TABLE lt_mlgn
+          FOR ALL ENTRIES IN i_salida
+            WHERE matnr EQ i_salida-matnr
+              AND lgnum EQ p_lgnum.
+* BEGIN MOD 30/10/2023
+    IF gt_matsust IS NOT INITIAL.
+      SELECT matnr lhmg1 lhme1 lhmg2 lhme2 lhmg3 lhme3
+    FROM mlgn
+     APPENDING CORRESPONDING FIELDS OF TABLE lt_mlgn
+        FOR ALL ENTRIES IN gt_matsust
+          WHERE matnr EQ gt_matsust-smatn2
+            AND lgnum EQ p_lgnum.
+    ENDIF.
+* END MOD 30/10/2023
+    IF t_vbak2 IS NOT INITIAL.
+      SELECT ltkza matnr lgnum "REF SELECT 1 y 5 (MLGN)
+      FROM mlgn
+      INTO TABLE lt_mlgn_2
+      FOR ALL ENTRIES IN t_vbak2
+      WHERE matnr EQ t_vbak2-matnr
+      AND lgnum EQ p_lgnum.
+      IF sy-subrc = 0.
+        SELECT lgty0, lgty1, lgty2, lgty3, lgty4, lgty5, lgty6, lgty7, lgty8, lgty9, lgnum, kzear, lgtkz, bwref  "REF SELECT 2 y 6 (t334t)
+            FROM t334t
+              INTO TABLE @DATA(lt_t334t)
+              FOR ALL ENTRIES IN @lt_mlgn_2
+                WHERE lgnum EQ @p_lgnum
+                  AND kzear EQ @cc_a
+                  AND lgtkz EQ @lt_mlgn_2-ltkza
+                  AND bwref EQ 0.
+      ENDIF.
+      IF lr_matnr IS NOT INITIAL.
+        SELECT ltkza, matnr, lgnum "REF SELECT 1 y 5 (MLGN)
+        FROM mlgn
+        INTO TABLE @DATA(lt_mlgn_aux2)
+        WHERE matnr IN @lr_matnr
+          AND lgnum EQ @p_lgnum.
+        IF sy-subrc = 0.
+          SELECT lgty0, lgty1, lgty2, lgty3, lgty4, lgty5, lgty6, lgty7, lgty8, lgty9, lgnum, kzear, lgtkz, bwref  "REF SELECT 2 y 6 (t334t)
+          FROM t334t
+          INTO TABLE @DATA(lt_t334t_aux)
+          FOR ALL ENTRIES IN @lt_mlgn_aux2
+          WHERE lgnum EQ @p_lgnum
+            AND kzear EQ @cc_a
+            AND lgtkz EQ @lt_mlgn_aux2-ltkza
+            AND bwref EQ 0.
+        ENDIF.
+      ENDIF.
+
+      SELECT matnr werks lgtyp charg menge meins lgort lgpla "#EC CI_SORTED "REF SELECT 7(LQUAB)
+      FROM lquab
+      APPENDING CORRESPONDING FIELDS OF TABLE  lt_lqua2_aux
+      FOR ALL ENTRIES IN t_vbak2
+        WHERE lgnum EQ p_lgnum
+          AND matnr EQ t_vbak2-matnr
+"              OR matnr IN lr_matnr )
+          AND werks EQ t_vbak2-werks
+          AND lgtyp EQ '400'
+          AND lgort EQ t_vbak2-lgort
+          AND menge NE 0.
+
+      SELECT a~matnr, a~lgtyp, a~charg, a~verme, a~meins, a~lenum, b~ersda, b~hsdat, a~werks, a~lgort, a~lgpla "REF SELECT 8(LQUA)
+      FROM lqua AS a INNER JOIN mcha AS b ON a~matnr EQ b~matnr AND a~werks EQ b~werks AND a~charg EQ b~charg
+      INTO TABLE @DATA(lt_lqua_aux)
+      FOR ALL ENTRIES IN @t_vbak2
+      WHERE a~lgnum EQ @p_lgnum
+        AND a~matnr EQ @t_vbak2-matnr
+"        OR a~matnr IN @lr_matnr )
+        AND a~werks EQ @t_vbak2-werks
+*        AND a~lgtyp IN @r_lgtyp
+        AND a~lgort EQ @t_vbak2-lgort
+        AND a~verme NE 0.
+
+      IF lr_matnr IS NOT INITIAL.
+        SELECT matnr, werks, lgtyp, charg, menge, meins, lgort, lgpla "#EC CI_SORTED "REF SELECT 7(LQUAB)
+        FROM lquab
+        INTO TABLE @DATA(lt_lqua2_aux2)
+        FOR ALL ENTRIES IN @t_vbak2
+        WHERE lgnum EQ @p_lgnum
+          AND matnr IN @lr_matnr
+          AND werks EQ @t_vbak2-werks
+          AND lgtyp EQ '400'
+          AND lgort EQ @t_vbak2-lgort
+          AND menge NE 0.
+
+        SELECT a~matnr, a~lgtyp, a~charg, a~verme, a~meins, a~lenum, b~ersda, b~hsdat, a~werks, a~lgort, a~lgpla "REF SELECT 8(LQUA)
+        FROM lqua AS a INNER JOIN mcha AS b ON a~matnr EQ b~matnr AND a~werks EQ b~werks AND a~charg EQ b~charg
+*      APPENDING CORRESPONDING FIELDS OF TABLE  lt_lqua_aux
+        INTO TABLE @DATA(lt_lqua_aux2)
+        FOR ALL ENTRIES IN @t_vbak2
+        WHERE a~lgnum EQ @p_lgnum
+          AND  a~matnr IN @lr_matnr
+          AND a~werks EQ @t_vbak2-werks
+*        AND a~lgtyp IN @r_lgtyp
+          AND a~lgort EQ @t_vbak2-lgort
+          AND a~verme NE 0.
+
+      ENDIF.
+
+    ENDIF.
+
+    LOOP AT i_salida.
+      lv_idx3 = sy-tabix.
+      LOOP AT t_vbak2 WHERE matnr EQ i_salida-matnr.
+* BEGIN MOD
+        IF i_salida-matnr(2) NE 'CC'.
+* END MOD
+          CHECK gv_err NE 'X'.
+
+          CLEAR r_lgtyp. REFRESH r_lgtyp.
+          CLEAR ls_t334t.
+
+          CLEAR lv_ltkza.
+          READ TABLE lt_mlgn_2 INTO DATA(ls_mlgn_2) WITH KEY matnr = t_vbak2-matnr
+                                                                   lgnum = p_lgnum.
+          IF sy-subrc = 0.
+            lv_ltkza = ls_mlgn_2-ltkza.
+          ENDIF.
+          IF lv_ltkza IS INITIAL.
+            IF ch_ndm EQ space.
+              gv_err = 'X'.
+              MESSAGE s056(zwm) WITH lt_mlgt-matnr p_lgnum DISPLAY LIKE 'E'.
+            ELSE.
+              i_salida-err_dm = 'X'.
+            ENDIF.
+          ENDIF.
+
+          CHECK gv_err NE 'X'.
+
+          i_salida-ltkza = lv_ltkza.
+
+          MODIFY i_salida INDEX lv_idx3.
+
+          READ TABLE lt_t334t INTO ls_t334t WITH KEY lgnum = p_lgnum
+                                                     kzear = cc_a
+                                                     lgtkz = lv_ltkza
+                                                     bwref = 0.
+          IF sy-subrc = 0.
+
+            r_lgtyp-sign = 'I'.
+            r_lgtyp-option = 'EQ'.
+            r_lgtyp-low = ls_t334t-lgty0.  APPEND r_lgtyp.
+            r_lgtyp-low = ls_t334t-lgty1.  APPEND r_lgtyp.
+            r_lgtyp-low = ls_t334t-lgty2.  APPEND r_lgtyp.
+            r_lgtyp-low = ls_t334t-lgty3.  APPEND r_lgtyp.
+            r_lgtyp-low = ls_t334t-lgty4.  APPEND r_lgtyp.
+            r_lgtyp-low = ls_t334t-lgty5.  APPEND r_lgtyp.
+            r_lgtyp-low = ls_t334t-lgty6.  APPEND r_lgtyp.
+            r_lgtyp-low = ls_t334t-lgty7.  APPEND r_lgtyp.
+            r_lgtyp-low = ls_t334t-lgty8.  APPEND r_lgtyp.
+            r_lgtyp-low = ls_t334t-lgty9.  APPEND r_lgtyp.
+            DELETE r_lgtyp WHERE low IS INITIAL.
+          ENDIF.
+
+          MOVE-CORRESPONDING lt_lqua_aux[] TO lt_temp[].
+          CLEAR lt_lqua. REFRESH lt_lqua.
+          LOOP AT lt_temp WHERE matnr EQ t_vbak2-matnr
+                            AND werks EQ t_vbak2-werks
+                            AND lgort EQ t_vbak2-lgort
+                            AND lgtyp IN r_lgtyp.
+            MOVE-CORRESPONDING lt_temp TO lt_lqua.
+            COLLECT lt_lqua.
+          ENDLOOP.
+          DATA tabix TYPE sy-tabix.
+
+          lt_temp2[] = lt_lqua2_aux[].
+          CLEAR lt_lqua2. REFRESH lt_lqua2.
+          CLEAR cant_lquab.
+          LOOP AT lt_temp2 WHERE matnr EQ t_vbak2-matnr
+                            AND werks EQ t_vbak2-werks
+                            AND lgort EQ t_vbak2-lgort.
+            MOVE-CORRESPONDING lt_temp2 TO lt_lqua2.
+            COLLECT lt_lqua2.
+            cant_lquab = lt_lqua2-menge +  cant_lquab.
+            lt_lqua2-verme = cant_lquab.
+            tabix = 1.
+            MODIFY lt_lqua2 INDEX tabix.
+          ENDLOOP.
+
+*       Determino (segun la cantidad a sacar) de que Tipo de Almacen se buscará primero
+          CLEAR lt_part_alm. REFRESH lt_part_alm.
+
+          lv_lfimg = t_vbak2-klmeng.
+
+          CLEAR lv_cont.
+          WHILE lv_lfimg NE 0.
+            CLEAR lv_idx.
+            DO 9 TIMES.
+              ADD 1 TO lv_cont.
+              IF lv_lfimg NE 0 AND lv_cont EQ 82.
+                IF ch_ndm EQ space.
+                  CLEAR lv_lfimg.
+                  gv_err = 'X'.
+                  MESSAGE s059(zwm) WITH t_vbak2-matnr t_vbak2-vbeln t_vbak2-posnr DISPLAY LIKE 'E'.
+                  EXIT.
+                ELSE.
+                  CLEAR lv_lfimg.
+                  i_salida-err_dm = 'X'.
+                ENDIF.
+              ENDIF.
+              lv_conc = lv_idx.
+              CONCATENATE 'ls_t334t-lgty' lv_conc INTO lv_field.
+              ASSIGN (lv_field) TO <campo>.
+              IF NOT <campo> IS INITIAL.
+                READ TABLE lt_mlgt WITH KEY matnr = t_vbak2-matnr
+                                            lgtyp = <campo>.
+                IF sy-subrc EQ 0.
+                  IF lt_mlgt-mamng EQ 0.
+                    LOOP AT lt_mlgn WHERE matnr EQ t_vbak2-matnr
+                                      AND NOT lhmg1 IS INITIAL OR NOT lhmg2 IS INITIAL OR NOT lhmg3 IS INITIAL.
+                      CLEAR lv_idx2.
+                      DO 3 TIMES.
+                        ADD 1 TO lv_idx2.
+                        lv_conc = lv_idx2.
+                        CONCATENATE 'lt_mlgn-lhmg' lv_conc INTO lv_field.
+                        ASSIGN (lv_field) TO <campo2>.
+                        IF lv_lfimg GE <campo2> AND NOT <campo2> IS INITIAL.
+
+*                       Me fijo que de este Tipo de Pallet, haya algo en Stock.
+                          READ TABLE lt_lqua WITH KEY matnr = lt_mlgt-matnr
+                                                      lgtyp = lt_mlgt-lgtyp
+                                                      verme = <campo2>.
+                          IF sy-subrc EQ 0.
+                            lv_sacar = lv_lfimg DIV <campo2>.
+                            lv_restar = lv_sacar * <campo2>.
+
+                            CLEAR lt_part_alm.
+                            lt_part_alm-lgtyp = lt_mlgt-lgtyp.
+                            lt_part_alm-cant  = lv_restar.
+                            lt_part_alm-meins = lt_mlgt-meins.
+                            APPEND lt_part_alm.
+
+                            lv_lfimg = lv_lfimg - lv_restar.
+
+                          ENDIF.
+
+                        ENDIF.
+                      ENDDO.
+                    ENDLOOP.
+                    IF sy-subrc NE 0.
+                      IF ch_ndm EQ space.
+                        gv_err = 'X'.
+                        MESSAGE s049(zwm) WITH lt_mlgt-matnr p_lgnum DISPLAY LIKE 'E'.
+                        EXIT.
+                      ELSE.
+                        CLEAR lv_lfimg.
+                        i_salida-err_dm = 'X'.
+                      ENDIF.
+                    ENDIF.
+                  ELSE.
+                    IF lv_lfimg LE lt_mlgt-mamng.
+
+                      IF lt_mlgt-rdmng NE 0.
+                        lv_sacar = lv_lfimg DIV lt_mlgt-rdmng.
+                        lv_restar = lv_sacar * lt_mlgt-rdmng.
+
+                        CLEAR lt_part_alm.
+                        lt_part_alm-lgtyp = lt_mlgt-lgtyp.
+                        lt_part_alm-cant  = lv_restar.
+                        lt_part_alm-meins = lt_mlgt-meins.
+                        APPEND lt_part_alm.
+
+                        lv_lfimg = lv_lfimg - lv_restar.
+
+                      ELSE.
+                        IF ch_ndm EQ space.
+                          gv_err = 'X'.
+                          MESSAGE s048(zwm) WITH lt_mlgt-matnr lt_mlgt-lgtyp DISPLAY LIKE 'E'.
+                          EXIT.
+                        ELSE.
+                          CLEAR lv_lfimg.
+                          i_salida-err_dm = 'X'.
+                        ENDIF.
+                      ENDIF.
+
+                    ENDIF.
+                  ENDIF.
+                ENDIF.
+              ENDIF.
+              ADD 1 TO lv_idx.
+              IF lv_lfimg EQ 0.
+                EXIT.
+              ENDIF.
+            ENDDO.
+          ENDWHILE.
+
+          CHECK gv_err NE 'X'.
+          MODIFY i_salida INDEX lv_idx3.
+
+*       FIFO en los Tipos de Almacenes Seleccionados en el punto anterior
+          LOOP AT lt_part_alm.
+            lv_idx = sy-tabix.
+            LOOP AT lt_lqua WHERE lgtyp EQ lt_part_alm-lgtyp.
+              lv_idx2 = sy-tabix.
+              IF lt_part_alm-lgtyp EQ cc_nac OR lt_part_alm-lgtyp EQ cc_exp.
+                IF lt_part_alm-cant GE lt_lqua-verme AND lt_part_alm-cant NE 0.
+
+                  lt_part_alm-cant   = lt_part_alm-cant - lt_lqua-verme.
+
+                  MOVE-CORRESPONDING lt_part_alm TO gt_part_alm.
+                  MOVE-CORRESPONDING lt_lqua TO gt_part_alm.
+                  gt_part_alm-vbeln = t_vbak2-vbeln.
+                  gt_part_alm-posnr = t_vbak2-posnr.
+                  gt_part_alm-cant  = lt_lqua-verme.
+                  COLLECT gt_part_alm.
+
+                ENDIF.
+              ELSE.
+                IF lt_part_alm-cant GE lt_lqua-verme.
+
+                  lt_part_alm-cant   = lt_part_alm-cant - lt_lqua-verme.
+
+                  MOVE-CORRESPONDING lt_part_alm TO gt_part_alm.
+                  MOVE-CORRESPONDING lt_lqua TO gt_part_alm.
+                  gt_part_alm-vbeln = t_vbak2-vbeln.
+                  gt_part_alm-posnr = t_vbak2-posnr.
+                  gt_part_alm-cant  = lt_lqua-verme.
+                  COLLECT gt_part_alm.
+
+                ELSE.
+                  IF lt_part_alm-cant NE 0.
+
+                    MOVE-CORRESPONDING lt_part_alm TO gt_part_alm.
+                    MOVE-CORRESPONDING lt_lqua TO gt_part_alm.
+                    gt_part_alm-vbeln = t_vbak2-vbeln.
+                    gt_part_alm-posnr = t_vbak2-posnr.
+                    COLLECT gt_part_alm.
+
+                    CLEAR lt_part_alm-cant.
+
+                  ENDIF.
+                ENDIF.
+              ENDIF.
+            ENDLOOP.
+            IF sy-subrc NE 0.
+              CLEAR gt_part_alm.
+              MOVE-CORRESPONDING lt_lqua TO gt_part_alm.
+              MOVE-CORRESPONDING lt_part_alm TO gt_part_alm.
+              gt_part_alm-matnr = t_vbak2-matnr.
+              gt_part_alm-vbeln = t_vbak2-vbeln.
+              gt_part_alm-posnr = t_vbak2-posnr.
+              COLLECT gt_part_alm.
+
+              CLEAR lt_part_alm-cant.
+              EXIT.
+            ENDIF.
+          ENDLOOP.
+          MOVE-CORRESPONDING lt_lqua_aux[] TO lt_temp[].
+          CLEAR lt_lqua. REFRESH lt_lqua.
+          LOOP AT lt_temp WHERE matnr EQ t_vbak2-matnr
+                            AND werks EQ t_vbak2-werks
+                            AND lgort EQ t_vbak2-lgort
+                            AND lgtyp IN r_lgtyp.
+            MOVE-CORRESPONDING lt_temp TO lt_lqua.
+            CLEAR lt_lqua-charg.
+            CLEAR lt_lqua-lenum.
+            CLEAR lt_lqua-ersda.
+            CLEAR lt_lqua-hsdat.
+            COLLECT lt_lqua.
+          ENDLOOP.
+
+
+          LOOP AT lt_lqua WHERE lgtyp NE '400'.
+            MOVE-CORRESPONDING lt_lqua TO gt_total.
+            APPEND gt_total.
+          ENDLOOP.
+
+
+          LOOP AT lt_lqua2 WHERE lgtyp EQ '400' AND
+                                 verme GT '0'.
+            MOVE-CORRESPONDING lt_lqua2 TO gt_total.
+            APPEND gt_total.
+          ENDLOOP.
+* BEGIN MOD .
+************************************************************************************************************************
+        ELSE.
+          CLEAR lv_material.
+          CHECK gv_err NE 'X'.
+          LOOP AT gt_matsust INTO DATA(ls_mat) WHERE matnr EQ t_vbak2-matnr.
+            lv_material = ls_mat-smatn2.
+
+            CLEAR: r_lgtyp .REFRESH r_lgtyp.
+            CLEAR ls_t334t.
+
+            CLEAR lv_ltkza.
+            READ TABLE lt_mlgn_aux2 INTO DATA(ls_mgln_2) WITH KEY matnr = lv_material.
+            IF sy-subrc = 0.
+              lv_ltkza = ls_mgln_2-ltkza.
+            ENDIF.
+            IF lv_ltkza IS INITIAL.
+              IF ch_ndm EQ space.
+                gv_err = 'X'.
+                MESSAGE s056(zwm) WITH lt_mlgt-matnr p_lgnum DISPLAY LIKE 'E'.
+              ELSE.
+                i_salida-err_dm = 'X'.
+              ENDIF.
+            ENDIF.
+
+            CHECK gv_err NE 'X'.
+
+            i_salida-ltkza = lv_ltkza.
+            MODIFY i_salida INDEX lv_idx3.
+
+            READ TABLE lt_t334t_aux INTO ls_t334t WITH KEY lgnum = p_lgnum
+                                           kzear = cc_a
+                                           lgtkz = lv_ltkza
+                                           bwref = 0.
+            IF sy-subrc = 0.
+              r_lgtyp-sign = 'I'.
+              r_lgtyp-option = 'EQ'.
+              r_lgtyp-low = ls_t334t-lgty0.  APPEND r_lgtyp.
+              r_lgtyp-low = ls_t334t-lgty1.  APPEND r_lgtyp.
+              r_lgtyp-low = ls_t334t-lgty2.  APPEND r_lgtyp.
+              r_lgtyp-low = ls_t334t-lgty3.  APPEND r_lgtyp.
+              r_lgtyp-low = ls_t334t-lgty4.  APPEND r_lgtyp.
+              r_lgtyp-low = ls_t334t-lgty5.  APPEND r_lgtyp.
+              r_lgtyp-low = ls_t334t-lgty6.  APPEND r_lgtyp.
+              r_lgtyp-low = ls_t334t-lgty7.  APPEND r_lgtyp.
+              r_lgtyp-low = ls_t334t-lgty8.  APPEND r_lgtyp.
+              r_lgtyp-low = ls_t334t-lgty9.  APPEND r_lgtyp.
+              DELETE r_lgtyp WHERE low IS INITIAL.
+            ENDIF.
+
+            MOVE-CORRESPONDING lt_lqua_aux2[] TO lt_temp[].
+            CLEAR lt_lqua. REFRESH lt_lqua.
+            LOOP AT lt_temp WHERE matnr EQ lv_material
+                            AND werks EQ t_vbak2-werks
+                            AND lgort EQ t_vbak2-lgort
+                            AND lgtyp IN r_lgtyp.
+              MOVE-CORRESPONDING lt_temp TO lt_lqua.
+              COLLECT lt_lqua.
+            ENDLOOP.
+            DATA tabix2 TYPE sy-tabix.
+
+            MOVE-CORRESPONDING lt_lqua2_aux2[]  TO lt_temp2[].
+            CLEAR lt_lqua2. REFRESH lt_lqua2.
+            CLEAR cant_lquab.
+            LOOP AT lt_temp2 WHERE matnr EQ lv_material
+                             AND werks EQ t_vbak2-werks
+                             AND lgort EQ t_vbak2-lgort.
+              MOVE-CORRESPONDING lt_temp2 TO lt_lqua2.
+              COLLECT lt_lqua2.
+              cant_lquab = lt_lqua2-menge +  cant_lquab.
+              lt_lqua2-verme = cant_lquab.
+              tabix2 = 1.
+              MODIFY lt_lqua2 INDEX tabix2.
+            ENDLOOP.
+
+*       Determino (segun la cantidad a sacar) de que Tipo de Almacen se buscará primero
+            CLEAR lt_part_alm. REFRESH lt_part_alm.
+
+            lv_lfimg = t_vbak2-klmeng.
+
+            CLEAR lv_cont.
+            WHILE lv_lfimg NE 0.
+              CLEAR lv_idx.
+              DO 9 TIMES.
+                ADD 1 TO lv_cont.
+                IF lv_lfimg NE 0 AND lv_cont EQ 82.
+                  IF ch_ndm EQ space.
+                    CLEAR lv_lfimg.
+                    gv_err = 'X'.
+                    MESSAGE s059(zwm) WITH lv_material t_vbak2-vbeln t_vbak2-posnr DISPLAY LIKE 'E'.
+                    EXIT.
+                  ELSE.
+                    CLEAR lv_lfimg.
+                  ENDIF.
+                ENDIF.
+                lv_conc = lv_idx.
+                CONCATENATE 'ls_t334t-lgty' lv_conc INTO lv_field.
+                ASSIGN (lv_field) TO <campo>.
+                IF NOT <campo> IS INITIAL.
+                  READ TABLE lt_mlgt WITH KEY matnr = lv_material
+                                              lgtyp = <campo>.
+                  IF sy-subrc EQ 0.
+                    IF lt_mlgt-mamng EQ 0.
+                      LOOP AT lt_mlgn WHERE matnr EQ lv_material
+                                        AND NOT lhmg1 IS INITIAL OR NOT lhmg2 IS INITIAL OR NOT lhmg3 IS INITIAL.
+                        CLEAR lv_idx2.
+                        DO 3 TIMES.
+                          ADD 1 TO lv_idx2.
+                          lv_conc = lv_idx2.
+                          CONCATENATE 'lt_mlgn-lhmg' lv_conc INTO lv_field.
+                          ASSIGN (lv_field) TO <campo2>.
+                          IF lv_lfimg GE <campo2> AND NOT <campo2> IS INITIAL.
+
+*                       Me fijo que de este Tipo de Pallet, haya algo en Stock.
+                            READ TABLE lt_lqua WITH KEY matnr = lt_mlgt-matnr
+                                                        lgtyp = lt_mlgt-lgtyp
+                                                        verme = <campo2>.
+                            IF sy-subrc EQ 0.
+                              lv_sacar = lv_lfimg DIV <campo2>.
+                              lv_restar = lv_sacar * <campo2>.
+
+                              CLEAR lt_part_alm.
+                              lt_part_alm-lgtyp = lt_mlgt-lgtyp.
+                              lt_part_alm-cant  = lv_restar.
+                              lt_part_alm-meins = lt_mlgt-meins.
+                              APPEND lt_part_alm.
+
+                              lv_lfimg = lv_lfimg - lv_restar.
+
+                            ENDIF.
+
+                          ENDIF.
+                        ENDDO.
+                      ENDLOOP.
+                      IF sy-subrc NE 0.
+                        IF ch_ndm EQ space.
+                          gv_err = 'X'.
+                          MESSAGE s049(zwm) WITH lt_mlgt-matnr p_lgnum DISPLAY LIKE 'E'.
+                          EXIT.
+                        ELSE.
+                          CLEAR lv_lfimg.
+                          i_salida-err_dm = 'X'.
+                        ENDIF.
+                      ENDIF.
+                    ELSE.
+                      IF lv_lfimg LE lt_mlgt-mamng.
+
+                        IF lt_mlgt-rdmng NE 0.
+                          lv_sacar = lv_lfimg DIV lt_mlgt-rdmng.
+                          lv_restar = lv_sacar * lt_mlgt-rdmng.
+
+                          CLEAR lt_part_alm.
+                          lt_part_alm-lgtyp = lt_mlgt-lgtyp.
+                          lt_part_alm-cant  = lv_restar.
+                          lt_part_alm-meins = lt_mlgt-meins.
+                          APPEND lt_part_alm.
+
+                          lv_lfimg = lv_lfimg - lv_restar.
+
+                        ELSE.
+                          IF ch_ndm EQ space.
+                            gv_err = 'X'.
+                            MESSAGE s048(zwm) WITH lt_mlgt-matnr lt_mlgt-lgtyp DISPLAY LIKE 'E'.
+                            EXIT.
+                          ELSE.
+                            CLEAR lv_lfimg.
+                            i_salida-err_dm = 'X'.
+                          ENDIF.
+                        ENDIF.
+
+                      ENDIF.
+                    ENDIF.
+                  ENDIF.
+                ENDIF.
+                ADD 1 TO lv_idx.
+                IF lv_lfimg EQ 0.
+                  EXIT.
+                ENDIF.
+              ENDDO.
+            ENDWHILE.
+
+            CHECK gv_err NE 'X'.
+            MODIFY i_salida INDEX lv_idx3.
+
+*       FIFO en los Tipos de Almacenes Seleccionados en el punto anterior
+            LOOP AT lt_part_alm.
+              lv_idx = sy-tabix.
+              LOOP AT lt_lqua WHERE lgtyp EQ lt_part_alm-lgtyp.
+                lv_idx2 = sy-tabix.
+                IF lt_part_alm-lgtyp EQ cc_nac OR lt_part_alm-lgtyp EQ cc_exp.
+                  IF lt_part_alm-cant GE lt_lqua-verme AND lt_part_alm-cant NE 0.
+
+                    lt_part_alm-cant   = lt_part_alm-cant - lt_lqua-verme.
+
+                    MOVE-CORRESPONDING lt_part_alm TO gt_part_alm.
+                    MOVE-CORRESPONDING lt_lqua TO gt_part_alm.
+                    gt_part_alm-vbeln = t_vbak2-vbeln.
+                    gt_part_alm-posnr = t_vbak2-posnr.
+                    gt_part_alm-cant  = lt_lqua-verme.
+                    COLLECT gt_part_alm.
+
+                  ENDIF.
+                ELSE.
+                  IF lt_part_alm-cant GE lt_lqua-verme.
+
+                    lt_part_alm-cant   = lt_part_alm-cant - lt_lqua-verme.
+
+                    MOVE-CORRESPONDING lt_part_alm TO gt_part_alm.
+                    MOVE-CORRESPONDING lt_lqua TO gt_part_alm.
+                    gt_part_alm-vbeln = t_vbak2-vbeln.
+                    gt_part_alm-posnr = t_vbak2-posnr.
+                    gt_part_alm-cant  = lt_lqua-verme.
+                    COLLECT gt_part_alm.
+
+                  ELSE.
+                    IF lt_part_alm-cant NE 0.
+
+                      MOVE-CORRESPONDING lt_part_alm TO gt_part_alm.
+                      MOVE-CORRESPONDING lt_lqua TO gt_part_alm.
+                      gt_part_alm-vbeln = t_vbak2-vbeln.
+                      gt_part_alm-posnr = t_vbak2-posnr.
+                      COLLECT gt_part_alm.
+
+                      CLEAR lt_part_alm-cant.
+
+                    ENDIF.
+                  ENDIF.
+                ENDIF.
+              ENDLOOP.
+              IF sy-subrc NE 0.
+                CLEAR gt_part_alm.
+                MOVE-CORRESPONDING lt_lqua TO gt_part_alm.
+                MOVE-CORRESPONDING lt_part_alm TO gt_part_alm.
+                gt_part_alm-matnr = lv_material.
+                gt_part_alm-vbeln = t_vbak2-vbeln.
+                gt_part_alm-posnr = t_vbak2-posnr.
+                COLLECT gt_part_alm.
+
+                CLEAR lt_part_alm-cant.
+                EXIT.
+              ENDIF.
+            ENDLOOP.
+            MOVE-CORRESPONDING lt_lqua_aux2[] TO lt_temp[].
+            CLEAR lt_lqua. REFRESH lt_lqua.
+            LOOP AT lt_temp WHERE matnr EQ lv_material
+                            AND werks EQ t_vbak2-werks
+                            AND lgort EQ t_vbak2-lgort
+                            AND lgtyp IN r_lgtyp.
+              MOVE-CORRESPONDING lt_temp TO lt_lqua.
+              CLEAR lt_lqua-charg.
+              CLEAR lt_lqua-lenum.
+              CLEAR lt_lqua-ersda.
+              CLEAR lt_lqua-hsdat.
+              COLLECT lt_lqua.
+            ENDLOOP.
+
+
+            LOOP AT lt_lqua WHERE lgtyp NE '400'.
+              MOVE-CORRESPONDING lt_lqua TO gt_total.
+              APPEND gt_total.
+            ENDLOOP.
+
+
+            LOOP AT lt_lqua2 WHERE lgtyp EQ '400' AND
+                                   verme GT '0'.
+              MOVE-CORRESPONDING lt_lqua2 TO gt_total.
+              APPEND gt_total.
+            ENDLOOP.
+          ENDLOOP.
+        ENDIF.
+* END MOD .
+      ENDLOOP.
+    ENDLOOP.
+**************************************************************************
+    CHECK gv_err NE 'X'.
+
+    lt_temp_part[] = gt_part_alm[].
+    CLEAR gt_part_alm. REFRESH gt_part_alm.
+    LOOP AT lt_temp_part.
+      MOVE-CORRESPONDING lt_temp_part TO gt_part_alm.
+      CLEAR: gt_part_alm-charg,
+             gt_part_alm-lenum.
+      COLLECT gt_part_alm.
+    ENDLOOP.
+
+    SORT gt_total.
+    DELETE ADJACENT DUPLICATES FROM gt_total.
+
+    LOOP AT gt_total.
+      lv_idx = sy-tabix.
+      LOOP AT gt_part_alm  WHERE matnr EQ gt_total-matnr
+                            AND lgtyp EQ gt_total-lgtyp.
+        ADD gt_part_alm-cant TO gt_total-cant.
+      ENDLOOP.
+      MODIFY gt_total INDEX lv_idx.
+    ENDLOOP.
+
+    lt_temp_part[] = gt_part_alm[].
+    LOOP AT gt_part_alm.
+      READ TABLE gt_total TRANSPORTING NO FIELDS WITH KEY matnr = gt_part_alm-matnr
+                                                          lgtyp = gt_part_alm-lgtyp.
+      IF sy-subrc NE 0.
+        CLEAR gt_total.
+        MOVE-CORRESPONDING gt_part_alm TO gt_total.
+        CLEAR gt_total-cant.
+        LOOP AT lt_temp_part WHERE matnr EQ gt_part_alm-matnr
+                               AND lgtyp EQ gt_part_alm-lgtyp.
+          ADD lt_temp_part-cant TO gt_total-cant.
+        ENDLOOP.
+        APPEND gt_total.
+      ENDIF.
+    ENDLOOP.
+
+    SORT gt_total.
+
+*   Los Tipos de Almacen que van juntos, se agrupan
+    LOOP AT gt_lgtyp WHERE NOT lgtyp1 IS INITIAL
+                       AND NOT lgtyp2 IS INITIAL
+                       AND NOT lgtyp3 IS INITIAL
+                       AND NOT lgtyp4 IS INITIAL.
+      LOOP AT gt_total WHERE lgtyp EQ gt_lgtyp-lgtyp1
+                          OR lgtyp EQ gt_lgtyp-lgtyp2
+                          OR lgtyp EQ gt_lgtyp-lgtyp3
+                          OR lgtyp EQ gt_lgtyp-lgtyp4.
+        gt_total-lgtyp = gt_lgtyp-lgtyp1.
+        MODIFY gt_total.
+      ENDLOOP.
+    ENDLOOP.
+
+    LOOP AT gt_lgtyp WHERE NOT lgtyp1 IS INITIAL
+                       AND NOT lgtyp2 IS INITIAL
+                       AND NOT lgtyp3 IS INITIAL
+                       AND lgtyp4 IS INITIAL.
+      LOOP AT gt_total WHERE lgtyp EQ gt_lgtyp-lgtyp1
+                          OR lgtyp EQ gt_lgtyp-lgtyp2
+                          OR lgtyp EQ gt_lgtyp-lgtyp3.
+        gt_total-lgtyp = gt_lgtyp-lgtyp1.
+        MODIFY gt_total.
+      ENDLOOP.
+    ENDLOOP.
+
+    LOOP AT gt_lgtyp WHERE NOT lgtyp1 IS INITIAL
+                       AND NOT lgtyp2 IS INITIAL
+                       AND lgtyp3 IS INITIAL
+                       AND lgtyp4 IS INITIAL.
+      LOOP AT gt_total WHERE lgtyp EQ gt_lgtyp-lgtyp1
+                          OR lgtyp EQ gt_lgtyp-lgtyp2.
+        gt_total-lgtyp = gt_lgtyp-lgtyp1.
+        MODIFY gt_total.
+      ENDLOOP.
+    ENDLOOP.
+
+  ENDIF.
+
+  PERFORM llenar_tabla_salida.
+
+ENDFORM.                    " LLENAR_TABLA
+*&---------------------------------------------------------------------*
+*&      Form  PASAR_FIELDCAT
+*&---------------------------------------------------------------------*
+FORM pasar_fieldcat .
+
+  DATA: ls_fieldcat  TYPE lvc_s_fcat,
+        ls_fieldcat2 TYPE slis_fieldcat_alv.
+
+  CLEAR gt_fieldcat2. REFRESH gt_fieldcat2.
+  LOOP AT gt_fieldcat INTO ls_fieldcat.
+    MOVE-CORRESPONDING ls_fieldcat TO ls_fieldcat2.
+    ls_fieldcat2-seltext_l     = ls_fieldcat-seltext.
+    ls_fieldcat2-seltext_m     = ls_fieldcat-seltext.
+    ls_fieldcat2-seltext_s     = ls_fieldcat-seltext.
+    ls_fieldcat2-ref_tabname   = ls_fieldcat-ref_table.
+    ls_fieldcat2-ref_fieldname = ls_fieldcat-ref_field.
+    ls_fieldcat2-qfieldname    = ls_fieldcat-qfieldname.
+    APPEND ls_fieldcat2 TO gt_fieldcat2.
+  ENDLOOP.
+
+ENDFORM.                    " PASAR_FIELDCAT
+*&---------------------------------------------------------------------*
+*&      Form  BUSCAR_DATOS_WM
+*&---------------------------------------------------------------------*
+FORM buscar_datos_wm .
+
+  LOOP AT i_salida.
+    LOOP AT t_vbak2 WHERE matnr EQ i_salida-matnr.
+
+    ENDLOOP.
+  ENDLOOP.
+
+ENDFORM.                    " BUSCAR_DATOS_WM
+*&---------------------------------------------------------------------*
+*&      Form  LLENAR_TABLA_SALIDA
+*&---------------------------------------------------------------------*
+FORM llenar_tabla_salida .
+
+  DATA: lt_aux       LIKE gt_total OCCURS 0 WITH HEADER LINE.
+* INI MOD SYS
+  DATA: lt_aux2       LIKE gt_total OCCURS 0 WITH HEADER LINE.
+*END MOD SYS
+  DATA: ls_total     LIKE gt_total.
+
+  DATA: lc_field_c   TYPE string,
+        lc_field_s   TYPE string,
+        lc_field_alt TYPE string,
+        lv_sum_cant  TYPE lqua-verme,
+        lv_sum_stock TYPE lqua-verme,
+        lv_qty_400   TYPE lqua-verme,
+        lv_srack     TYPE lqua-verme,
+        lv_sptl      TYPE lqua-verme,
+        lv_sptb      TYPE lqua-verme,
+        lv_sps       TYPE lqua-verme,
+        lv_altme     TYPE ltap-altme,
+        ret          TYPE sy-subrc,
+        lv_idx       TYPE i,
+        lv_ok,
+        lv_no.
+
+  DATA: stock_ped TYPE lqua-verme,
+        stock_alm TYPE lqua-verme.
+
+  FIELD-SYMBOLS: <ls_table>.
+  FIELD-SYMBOLS: <l_field>.
+
+  ASSIGN LOCAL COPY OF INITIAL LINE OF <gt_table> TO <ls_table>.
+
+  REFRESH gt_salida2_aux. CLEAR gt_salida2_aux.
+  LOOP AT i_salida.
+
+*   Semaforo IM
+    ASSIGN COMPONENT cc_sem_im OF STRUCTURE <ls_table> TO <l_field>.
+    <l_field> = i_salida-sem_im.
+
+*   Centro
+    ASSIGN COMPONENT cc_werks OF STRUCTURE <ls_table> TO <l_field>.
+    <l_field> = i_salida-werks.
+
+*   Almacen
+    ASSIGN COMPONENT cc_lgort OF STRUCTURE <ls_table> TO <l_field>.
+    <l_field> = i_salida-lgort.
+
+*   Material
+    ASSIGN COMPONENT cc_matnr OF STRUCTURE <ls_table> TO <l_field>.
+    <l_field> = i_salida-matnr.
+
+*   Descripcion Material
+    ASSIGN COMPONENT cc_maktx OF STRUCTURE <ls_table> TO <l_field>.
+    <l_field> = i_salida-maktx.
+
+*   Cantidad Pedido (IM)
+    ASSIGN COMPONENT cc_ctped OF STRUCTURE <ls_table> TO <l_field>.
+    <l_field> = i_salida-ctped.
+
+*   Peso
+    ASSIGN COMPONENT cc_brgew OF STRUCTURE <ls_table> TO <l_field>.
+    <l_field> = i_salida-brgew.
+
+*   Unidad de Peso
+    ASSIGN COMPONENT cc_gewei OF STRUCTURE <ls_table> TO <l_field>.
+    <l_field> = i_salida-gewei.
+
+*   Libre Utilizacion Almacen (IM)
+    ASSIGN COMPONENT cc_labst OF STRUCTURE <ls_table> TO <l_field>.
+    <l_field> = i_salida-labst.
+
+*   Libre Utilizacion Centro (IM)
+    ASSIGN COMPONENT cc_sluti OF STRUCTURE <ls_table> TO <l_field>.
+    <l_field> = i_salida-sluti.
+
+*   Stock en Transito (IM)
+    ASSIGN COMPONENT cc_stran OF STRUCTURE <ls_table> TO <l_field>.
+    <l_field> = i_salida-stran.
+
+*   Stock Real disponible
+    ASSIGN COMPONENT cc_sreal OF STRUCTURE <ls_table> TO <l_field>.
+    <l_field> = i_salida-sreal.
+
+*   Reserva
+    ASSIGN COMPONENT cc_reserva OF STRUCTURE <ls_table> TO <l_field>.
+    <l_field> = i_salida-reserva.
+
+*   Unidad de Visualizacion (IM)
+    ASSIGN COMPONENT cc_unid1 OF STRUCTURE <ls_table> TO <l_field>.
+    <l_field> = i_salida-unid1.
+
+*   Clase de Documento de Ventas
+    ASSIGN COMPONENT cc_auart OF STRUCTURE <ls_table> TO <l_field>.
+    <l_field> = i_salida-auart.
+
+*   Org.Vtas
+    ASSIGN COMPONENT cc_vkorg OF STRUCTURE <ls_table> TO <l_field>.
+    <l_field> = i_salida-vkorg.
+
+*   Ind.Tipo de Almacen de Salida
+    ASSIGN COMPONENT cc_ltkza OF STRUCTURE <ls_table> TO <l_field>.
+    IF ch_ndm EQ space.
+      <l_field> = i_salida-ltkza.
+    ELSE.
+      CLEAR <l_field>.
+    ENDIF.
+
+    CLEAR lt_aux. REFRESH lt_aux.
+    CLEAR lt_aux2. REFRESH lt_aux2.
+* BEGIN MOD
+    IF  i_salida-matnr(2) = 'CC'.
+      LOOP AT gt_matsust INTO DATA(ls_mat) WHERE matnr EQ i_salida-matnr.
+        LOOP AT gt_total INTO ls_total WHERE matnr EQ ls_mat-smatn2.
+* INI MOD SYS
+          MOVE-CORRESPONDING ls_total TO lt_aux2.
+*          CLEAR lt_aux2-cant.
+          COLLECT lt_aux2.
+* END MOD SYS
+          ls_total-matnr = i_salida-matnr.
+          MOVE-CORRESPONDING ls_total TO lt_aux.
+          COLLECT lt_aux.
+        ENDLOOP.
+        IF sy-subrc NE 0.
+          CLEAR lt_aux2.
+          MOVE-CORRESPONDING ls_mat TO lt_aux2.
+          lt_aux2-matnr = ls_mat-smatn2.
+          APPEND lt_aux2.
+
+          CLEAR lt_aux.
+          MOVE-CORRESPONDING ls_mat TO lt_aux.
+          APPEND lt_aux.
+        ENDIF.
+      ENDLOOP.
+
+    ELSE.
+* END MOD
+
+      LOOP AT gt_total WHERE matnr EQ i_salida-matnr.
+        MOVE-CORRESPONDING gt_total TO lt_aux.
+        APPEND lt_aux.
+      ENDLOOP.
+* BEGIN MOD
+    ENDIF.
+* END MOD
+
+*   Limpio los valores
+    LOOP AT gt_lgtyp.
+
+      CONCATENATE cc_c gt_lgtyp-denom     INTO lc_field_c.
+      CONCATENATE cc_s gt_lgtyp-denom     INTO lc_field_s.
+      CONCATENATE cc_altme gt_lgtyp-denom INTO lc_field_alt.
+
+      ASSIGN COMPONENT lc_field_alt OF STRUCTURE <ls_table> TO <l_field>.
+      CLEAR <l_field>.
+
+*     Cant.Ped. por Tipo de Almacen
+      ASSIGN COMPONENT lc_field_c OF STRUCTURE <ls_table> TO <l_field>.
+      CLEAR <l_field>.
+
+*     Stock por Tipo de Almacen
+      ASSIGN COMPONENT lc_field_s OF STRUCTURE <ls_table> TO <l_field>.
+      CLEAR <l_field>.
+
+    ENDLOOP.
+
+* INI MOD SYS
+    LOOP AT lt_aux2.
+
+      ls_total = lt_aux2.
+
+      AT NEW matnr.
+        gt_salida2_aux-matnr = ls_total-matnr.
+        APPEND gt_salida2_aux.
+      ENDAT.
+
+      AT NEW lgtyp.
+
+        CLEAR: lc_field_c,
+               lc_field_s,
+               lv_sum_cant,
+               lv_sum_stock.
+
+        LOOP AT gt_lgtyp WHERE lgtyp1 EQ ls_total-lgtyp
+                            OR lgtyp2 EQ ls_total-lgtyp
+                            OR lgtyp3 EQ ls_total-lgtyp
+                            OR lgtyp4 EQ ls_total-lgtyp.
+          CONCATENATE cc_c gt_lgtyp-denom     INTO lc_field_c.
+          CONCATENATE cc_s gt_lgtyp-denom     INTO lc_field_s.
+          CONCATENATE cc_altme gt_lgtyp-denom INTO lc_field_alt.
+          EXIT.
+        ENDLOOP.
+
+        IF sy-subrc NE 0.
+          MESSAGE s057(zwm) WITH ls_total-lgtyp s_werks-low s_lgort-low 'ZTBWM_EVAL_STOCK' DISPLAY LIKE 'E'.
+          STOP.
+        ENDIF.
+
+      ENDAT.
+
+      ADD ls_total-verme TO lv_sum_stock.
+      ADD ls_total-cant  TO lv_sum_cant.
+
+      AT END OF lgtyp.
+
+*         Unidad de Salida por Tipo de Almacen
+        PERFORM unit_conv USING lv_sum_cant ls_total-matnr gt_lgtyp-altme1
+                       CHANGING lv_sum_cant
+                                ret.
+        IF ret EQ 0.
+          lv_altme = gt_lgtyp-altme1.
+          PERFORM unit_conv USING lv_sum_stock ls_total-matnr gt_lgtyp-altme1
+                         CHANGING lv_sum_stock
+                                  ret.
+        ELSEIF ret NE 0 AND NOT gt_lgtyp-altme2 IS INITIAL.
+          PERFORM unit_conv USING lv_sum_cant ls_total-matnr gt_lgtyp-altme2
+                      CHANGING lv_sum_cant
+                               ret.
+          IF ret EQ 0.
+            lv_altme = gt_lgtyp-altme2.
+            PERFORM unit_conv USING lv_sum_stock ls_total-matnr gt_lgtyp-altme2
+                           CHANGING lv_sum_stock
+                                    ret.
+          ELSEIF ret NE 0 AND NOT gt_lgtyp-altme3 IS INITIAL.
+            PERFORM unit_conv USING lv_sum_cant ls_total-matnr gt_lgtyp-altme3
+                                     CHANGING lv_sum_cant
+                                              ret.
+            IF ret EQ 0.
+              lv_altme = gt_lgtyp-altme3.
+              PERFORM unit_conv USING lv_sum_stock ls_total-matnr gt_lgtyp-altme3
+                             CHANGING lv_sum_stock
+                                      ret.
+            ELSE.
+              lv_altme = 'L'.
+            ENDIF.
+          ENDIF.
+        ENDIF.
+        READ TABLE gt_salida2_aux ASSIGNING FIELD-SYMBOL(<ls_salida2_aux>) WITH KEY matnr = ls_total-matnr.
+        IF sy-subrc = 0.
+          IF ls_total-lgtyp = '400'.
+            <ls_salida2_aux>-squan1 = lv_sum_stock.
+            lv_qty_400 = lv_sum_stock.
+            <ls_salida2_aux>-cquan1 = lv_sum_cant.
+            <ls_salida2_aux>-altme1 = lv_altme.
+          ELSEIF ls_total-lgtyp = '403'.
+            <ls_salida2_aux>-squan2 = lv_sum_stock.
+            <ls_salida2_aux>-cquan2 = lv_sum_cant.
+            <ls_salida2_aux>-altme2 = lv_altme.
+          ELSEIF ls_total-lgtyp = '404'.
+            <ls_salida2_aux>-squan3 = lv_sum_stock.
+            <ls_salida2_aux>-cquan3 = lv_sum_cant.
+            <ls_salida2_aux>-altme3 = lv_altme.
+          ENDIF.
+        ENDIF.
+      ENDAT.
+    ENDLOOP.
+* END MOD SYS
+
+
+    LOOP AT lt_aux.
+
+      ls_total = lt_aux.
+
+      AT NEW matnr.
+        CLEAR: lv_ok, lv_no, icon_name.
+      ENDAT.
+
+      AT NEW lgtyp.
+
+        CLEAR: lc_field_c,
+               lc_field_s,
+               lv_sum_cant,
+               lv_sum_stock.
+
+        LOOP AT gt_lgtyp WHERE lgtyp1 EQ ls_total-lgtyp
+                            OR lgtyp2 EQ ls_total-lgtyp
+                            OR lgtyp3 EQ ls_total-lgtyp
+                            OR lgtyp4 EQ ls_total-lgtyp.
+          CONCATENATE cc_c gt_lgtyp-denom     INTO lc_field_c.
+          CONCATENATE cc_s gt_lgtyp-denom     INTO lc_field_s.
+          CONCATENATE cc_altme gt_lgtyp-denom INTO lc_field_alt.
+          EXIT.
+        ENDLOOP.
+
+        IF sy-subrc NE 0.
+          MESSAGE s057(zwm) WITH ls_total-lgtyp s_werks-low s_lgort-low 'ZTBWM_EVAL_STOCK' DISPLAY LIKE 'E'.
+          STOP.
+        ENDIF.
+
+      ENDAT.
+
+      ADD ls_total-verme TO lv_sum_stock.
+      ADD ls_total-cant  TO lv_sum_cant.
+
+      AT END OF lgtyp.
+
+*         Unidad de Salida por Tipo de Almacen
+        PERFORM unit_conv USING lv_sum_cant ls_total-matnr gt_lgtyp-altme1
+                       CHANGING lv_sum_cant
+                                ret.
+        IF ret EQ 0.
+          lv_altme = gt_lgtyp-altme1.
+          PERFORM unit_conv USING lv_sum_stock ls_total-matnr gt_lgtyp-altme1
+                         CHANGING lv_sum_stock
+                                  ret.
+        ELSEIF ret NE 0 AND NOT gt_lgtyp-altme2 IS INITIAL.
+          PERFORM unit_conv USING lv_sum_cant ls_total-matnr gt_lgtyp-altme2
+                      CHANGING lv_sum_cant
+                               ret.
+          IF ret EQ 0.
+            lv_altme = gt_lgtyp-altme2.
+            PERFORM unit_conv USING lv_sum_stock ls_total-matnr gt_lgtyp-altme2
+                           CHANGING lv_sum_stock
+                                    ret.
+          ELSEIF ret NE 0 AND NOT gt_lgtyp-altme3 IS INITIAL.
+            PERFORM unit_conv USING lv_sum_cant ls_total-matnr gt_lgtyp-altme3
+                                     CHANGING lv_sum_cant
+                                              ret.
+            IF ret EQ 0.
+              lv_altme = gt_lgtyp-altme3.
+              PERFORM unit_conv USING lv_sum_stock ls_total-matnr gt_lgtyp-altme3
+                             CHANGING lv_sum_stock
+                                      ret.
+            ELSE.
+              lv_altme = 'L'.
+            ENDIF.
+          ENDIF.
+        ENDIF.
+* begin mod 23
+
+* end  23
+        ASSIGN COMPONENT lc_field_alt OF STRUCTURE <ls_table> TO <l_field>.
+        <l_field> = lv_altme.
+
+*         Cant.Ped. por Tipo de Almacen
+        ASSIGN COMPONENT lc_field_c OF STRUCTURE <ls_table> TO <l_field>.
+        <l_field> = lv_sum_cant.
+
+*         Stock por Tipo de Almacen
+        ASSIGN COMPONENT lc_field_s OF STRUCTURE <ls_table> TO <l_field>.
+        <l_field> = lv_sum_stock.
+
+* Validar cantidades en los dif Stock para color de semaforo
+**        ASSIGN COMPONENT cc_srack OF STRUCTURE <ls_table> TO <l_field>.
+**        lv_srack = <l_field>.
+**
+**        ASSIGN COMPONENT cc_sptb OF STRUCTURE <ls_table> TO <l_field>.
+**        lv_sptb = <l_field>.
+**
+**        ASSIGN COMPONENT cc_sptl OF STRUCTURE <ls_table> TO <l_field>.
+**        lv_sptl = <l_field>.
+**
+**        ASSIGN COMPONENT cc_sps OF STRUCTURE <ls_table> TO <l_field>.
+**        lv_sps = <l_field>.
+**
+**        ASSIGN COMPONENT cc_ctped OF STRUCTURE <ls_table> TO <l_field>.
+
+*         Determino si Stock es suficiente o no
+**        IF lv_sps  GE <l_field> OR
+**           lv_sptl GE <l_field> OR
+**           lv_sptb GE <l_field>.
+**
+**          lv_ok = abap_true.
+**          lv_no = abap_false.
+**
+**        ELSEIF lv_srack GE <l_field>.
+**          lv_no = abap_true.
+**
+**        ENDIF.
+
+        "Cuando hay Stock en TB o PTL o PS
+        IF ( lv_sum_stock IS NOT INITIAL AND lv_sum_cant IS NOT INITIAL ) AND
+           ( lv_sum_stock GE lv_sum_cant ).
+
+          lv_ok = abap_true.
+          lv_no = abap_false.
+
+          "Cuando el Stock en TB o PTL o PS es menor a la cantidad Pedida
+        ELSEIF ( lv_sum_stock IS NOT INITIAL AND lv_sum_cant IS NOT INITIAL ) AND
+               ( lv_sum_stock LT lv_sum_cant ).
+
+          IF lv_no EQ abap_false.
+            lv_ok = abap_false.
+          ELSE.
+            lv_ok = abap_true.
+          ENDIF.
+
+          "Cuando no hay Stock en TB o PTL o PS
+        ELSE.
+
+          IF lv_ok EQ abap_false.
+            lv_no = abap_true.
+          ENDIF.
+
+        ENDIF.
+
+      ENDAT.
+
+      AT END OF matnr.
+*        IF lv_no EQ abap_true.
+*          icon_name = icon_yellow_light.
+*        ELSEIF lv_ok EQ abap_true.
+*          icon_name = icon_green_light.
+*        ELSE.
+*          icon_name = icon_red_light.
+*        ENDIF.
+        CLEAR: stock_ped, stock_alm.
+        LOOP AT lt_aux INTO DATA(ls_totales_b) WHERE matnr = ls_total-matnr.
+          stock_ped = stock_ped + ls_totales_b-cant.
+          stock_alm = stock_alm + ls_totales_b-verme.
+        ENDLOOP.
+
+        IF stock_alm < stock_ped.
+          lv_no = abap_false.
+          lv_ok = abap_false.
+        ENDIF.
+
+        IF lv_no EQ 'X' AND lv_ok EQ 'X'.
+          icon_name = icon_yellow_light.
+        ELSEIF lv_no EQ space AND lv_ok EQ 'X'.
+          icon_name = icon_green_light.
+        ELSEIF ( lv_no EQ 'X' AND lv_ok EQ abap_false ) OR
+               ( lv_no EQ abap_false AND lv_ok EQ abap_false ).
+          icon_name = icon_red_light.
+          IF ls_total-lgtyp EQ '400' AND
+             lv_sum_stock GE i_salida-ctped .
+            icon_name = icon_yellow_light.
+          ENDIF.
+
+          READ TABLE lt_aux INTO DATA(ls_total_400) WITH KEY matnr = ls_total-matnr lgtyp = '400'.
+          IF sy-subrc = 0.
+            ls_total_400-verme = ls_total_400-verme - ls_total_400-cant.
+            IF ls_total_400-meins = 'UN'
+              AND gt_lgtyp-altme1 = 'BOT'.
+              gt_lgtyp-altme1 = ls_total_400-meins.
+            ENDIF.
+
+            CALL FUNCTION 'MD_CONVERT_MATERIAL_UNIT'
+              EXPORTING
+                i_matnr              = ls_total_400-matnr
+                i_in_me              = ls_total_400-meins
+                i_out_me             = gt_lgtyp-altme1
+                i_menge              = ls_total_400-verme
+              IMPORTING
+                e_menge              = lv_qty_400
+              EXCEPTIONS
+                error_in_application = 1
+                error                = 2
+                OTHERS               = 3.
+
+            CLEAR: stock_ped, stock_alm.
+
+            IF lv_qty_400 IS NOT INITIAL.
+              LOOP AT lt_aux INTO DATA(ls_totales) WHERE matnr = ls_total-matnr.
+                stock_ped = stock_ped + ls_totales-cant.
+                stock_alm = stock_alm + ls_totales-verme.
+              ENDLOOP.
+
+              IF stock_alm > stock_ped.
+                icon_name = icon_yellow_light.
+              ENDIF.
+            ENDIF.
+
+*            IF lv_qty_400 IS NOT INITIAL.
+*              READ TABLE lt_aux INTO DATA(ls_rack) WITH KEY matnr = ls_total-matnr lgtyp = ls_total-lgtyp.
+*              IF lv_qty_400 > lv_sum_cant  AND
+*                 "lv_sum_cant > lv_sum_stock.
+*                icon_name = icon_yellow_light.
+*              ENDIF.
+*            ENDIF.
+          ENDIF.
+        ENDIF.
+
+        IF icon_name = icon_green_light.  "Re validamos stock en los almacenes
+          LOOP AT lt_aux INTO DATA(ls_validate_icon).
+            IF ls_validate_icon-cant > ls_validate_icon-verme.
+              icon_name = icon_yellow_light.
+            ENDIF.
+          ENDLOOP.
+        ENDIF.
+*       Semaforo WM
+        ASSIGN COMPONENT cc_sem_wm OF STRUCTURE <ls_table> TO <l_field>.
+        <l_field> = icon_name.
+
+      ENDAT.
+
+    ENDLOOP.
+    IF sy-subrc NE 0.
+
+      icon_name = icon_red_light.
+
+*     Semaforo WM
+      ASSIGN COMPONENT cc_sem_wm OF STRUCTURE <ls_table> TO <l_field>.
+      <l_field> = icon_name.
+
+    ENDIF.
+    IF ch_ndm EQ 'X' AND i_salida-err_dm EQ 'X'.
+
+      icon_name = icon_red_light.
+
+*     Semaforo WM
+      ASSIGN COMPONENT cc_sem_wm OF STRUCTURE <ls_table> TO <l_field>.
+      <l_field> = icon_name.
+
+    ENDIF.
+
+    ASSIGN COMPONENT cc_err_dm OF STRUCTURE <ls_table> TO <l_field>.
+    <l_field> = i_salida-err_dm.
+
+    APPEND <ls_table> TO <gt_table>.
+
+  ENDLOOP.
+
+* Dejo en Cero los campos vacios
+  CLEAR lv_sum_cant.
+  LOOP AT <gt_table> INTO <ls_table>.
+
+    lv_idx = sy-tabix.
+
+    LOOP AT gt_lgtyp.
+
+      CONCATENATE cc_c gt_lgtyp-denom     INTO lc_field_c.
+      CONCATENATE cc_s gt_lgtyp-denom     INTO lc_field_s.
+      CONCATENATE cc_altme gt_lgtyp-denom INTO lc_field_alt.
+
+      ASSIGN COMPONENT lc_field_c OF STRUCTURE <ls_table> TO <l_field>.
+      IF <l_field> IS INITIAL.
+        <l_field> = lv_sum_cant.
+
+        ASSIGN COMPONENT lc_field_s OF STRUCTURE <ls_table> TO <l_field>.
+        IF <l_field> IS INITIAL.
+          <l_field> = lv_sum_cant.
+
+          ASSIGN COMPONENT lc_field_alt OF STRUCTURE <ls_table> TO <l_field>.
+          <l_field> = gt_lgtyp-altme1.
+*
+          MODIFY <gt_table> FROM <ls_table> INDEX lv_idx.
+
+        ENDIF.
+
+      ENDIF.
+
+    ENDLOOP.
+
+  ENDLOOP.
+
+ENDFORM.                    " LLENAR_TABLA_SALIDA
+*&---------------------------------------------------------------------*
+*&      Form  PASAR_TABLA_DINAMICA
+*&---------------------------------------------------------------------*
+FORM pasar_tabla_dinamica .
+
+  DATA: ls_fieldcat  TYPE lvc_s_fcat.
+
+  DATA: lv_times(1) TYPE n,
+        lv_cont(1)  TYPE n.
+
+  DATA: lc_field     TYPE string,
+        lc_field2    TYPE string,
+        lc_field_alt TYPE string.
+
+  DATA: lv_idx    TYPE i.
+
+  FIELD-SYMBOLS: <ls_table>.
+  FIELD-SYMBOLS: <l_field>.
+  FIELD-SYMBOLS: <l_field2>.
+
+  CLEAR gt_salida. REFRESH gt_salida.
+
+
+  LOOP AT <gt_table> ASSIGNING <ls_table>.
+
+    CLEAR gt_salida.
+
+*   Semaforo IM
+    ASSIGN COMPONENT cc_sem_im OF STRUCTURE <ls_table> TO <l_field>.
+    ASSIGN COMPONENT cc_sem_im OF STRUCTURE gt_salida  TO <l_field2>.
+    <l_field2> = <l_field>.
+
+*   Semaforo WM
+    ASSIGN COMPONENT cc_sem_wm OF STRUCTURE <ls_table> TO <l_field>.
+    ASSIGN COMPONENT cc_sem_wm OF STRUCTURE gt_salida  TO <l_field2>.
+    <l_field2> = <l_field>.
+
+*   Centro
+    ASSIGN COMPONENT cc_werks OF STRUCTURE <ls_table> TO <l_field>.
+    ASSIGN COMPONENT cc_werks OF STRUCTURE gt_salida  TO <l_field2>.
+    <l_field2> = <l_field>.
+
+*   Almacen
+    ASSIGN COMPONENT cc_lgort OF STRUCTURE <ls_table> TO <l_field>.
+    ASSIGN COMPONENT cc_lgort OF STRUCTURE gt_salida  TO <l_field2>.
+    <l_field2> = <l_field>.
+
+*   Material
+    ASSIGN COMPONENT cc_matnr OF STRUCTURE <ls_table> TO <l_field>.
+    ASSIGN COMPONENT cc_matnr OF STRUCTURE gt_salida  TO <l_field2>.
+    <l_field2> = <l_field>.
+
+*   Descripcion Material
+    ASSIGN COMPONENT cc_maktx OF STRUCTURE <ls_table> TO <l_field>.
+    ASSIGN COMPONENT cc_maktx OF STRUCTURE gt_salida  TO <l_field2>.
+    <l_field2> = <l_field>.
+
+*   Cantidad Pedido (IM)
+    ASSIGN COMPONENT cc_ctped OF STRUCTURE <ls_table> TO <l_field>.
+    ASSIGN COMPONENT cc_ctped OF STRUCTURE gt_salida  TO <l_field2>.
+    <l_field2> = <l_field>.
+
+*   Peso
+    ASSIGN COMPONENT cc_brgew OF STRUCTURE <ls_table> TO <l_field>.
+    ASSIGN COMPONENT cc_brgew OF STRUCTURE gt_salida  TO <l_field2>.
+    <l_field2> = <l_field>.
+
+*   Unidad de Peso
+    ASSIGN COMPONENT cc_gewei OF STRUCTURE <ls_table> TO <l_field>.
+    ASSIGN COMPONENT cc_gewei OF STRUCTURE gt_salida  TO <l_field2>.
+    <l_field2> = <l_field>.
+
+*   Libre Utilizacion Almacen (IM)
+    ASSIGN COMPONENT cc_labst OF STRUCTURE <ls_table> TO <l_field>.
+    ASSIGN COMPONENT cc_labst OF STRUCTURE gt_salida  TO <l_field2>.
+    <l_field2> = <l_field>.
+
+*   Libre Utilizacion Centro (IM)
+    ASSIGN COMPONENT cc_sluti OF STRUCTURE <ls_table> TO <l_field>.
+    ASSIGN COMPONENT cc_sluti OF STRUCTURE gt_salida  TO <l_field2>.
+    <l_field2> = <l_field>.
+
+*   Stock en Transito (IM)
+    ASSIGN COMPONENT cc_stran OF STRUCTURE <ls_table> TO <l_field>.
+    ASSIGN COMPONENT cc_stran OF STRUCTURE gt_salida  TO <l_field2>.
+    <l_field2> = <l_field>.
+
+*   Stock Real disponible
+    ASSIGN COMPONENT cc_sreal OF STRUCTURE <ls_table> TO <l_field>.
+    ASSIGN COMPONENT cc_sreal OF STRUCTURE gt_salida  TO <l_field2>.
+    <l_field2> = <l_field>.
+
+*   Reserva
+    ASSIGN COMPONENT cc_reserva OF STRUCTURE <ls_table> TO <l_field>.
+    ASSIGN COMPONENT cc_reserva OF STRUCTURE gt_salida  TO <l_field2>.
+    <l_field2> = <l_field>.
+
+*   Unidad de Visualizacion (IM)
+    ASSIGN COMPONENT cc_unid1 OF STRUCTURE <ls_table> TO <l_field>.
+    ASSIGN COMPONENT cc_unid1 OF STRUCTURE gt_salida  TO <l_field2>.
+    <l_field2> = <l_field>.
+
+*   Clase de Documento de Ventas
+    ASSIGN COMPONENT cc_auart OF STRUCTURE <ls_table> TO <l_field>.
+    ASSIGN COMPONENT cc_auart OF STRUCTURE gt_salida  TO <l_field2>.
+    <l_field2> = <l_field>.
+
+*   Canal
+    ASSIGN COMPONENT cc_vtweg OF STRUCTURE <ls_table> TO <l_field>.
+    ASSIGN COMPONENT cc_vtweg OF STRUCTURE gt_salida  TO <l_field2>.
+    <l_field2> = <l_field>.
+
+*   Org.Vtas
+    ASSIGN COMPONENT cc_vkorg OF STRUCTURE <ls_table> TO <l_field>.
+    ASSIGN COMPONENT cc_vkorg OF STRUCTURE gt_salida  TO <l_field2>.
+    <l_field2> = <l_field>.
+
+*   Ind.Tipo de Almacen de Salida
+    ASSIGN COMPONENT cc_ltkza OF STRUCTURE <ls_table> TO <l_field>.
+    ASSIGN COMPONENT cc_ltkza OF STRUCTURE gt_salida  TO <l_field2>.
+    <l_field2> = <l_field>.
+
+*   Campos de Cantidad por Tipo de Almacen
+    CLEAR lv_cont.
+    LOOP AT gt_lgtyp.
+
+      ADD 1 TO lv_cont.
+      CLEAR lv_times.
+
+      CONCATENATE cc_altme gt_lgtyp-denom INTO lc_field.
+      CONCATENATE cc_altme lv_cont        INTO lc_field_alt.
+
+      ASSIGN COMPONENT lc_field     OF STRUCTURE <ls_table> TO <l_field>.
+      ASSIGN COMPONENT lc_field_alt OF STRUCTURE gt_salida  TO <l_field2>.
+      <l_field2> = <l_field>.
+
+*     Actualizo el FIELDCAT
+      READ TABLE gt_fieldcat INTO ls_fieldcat WITH KEY fieldname = lc_field.
+      IF sy-subrc EQ 0.
+        lv_idx = sy-tabix.
+        ls_fieldcat-fieldname = lc_field_alt.
+        MODIFY gt_fieldcat FROM ls_fieldcat INDEX lv_idx.
+      ENDIF.
+
+      DO 2 TIMES.
+
+        ADD 1 TO lv_times.
+        IF lv_times EQ 1.
+          CONCATENATE cc_c     gt_lgtyp-denom  INTO lc_field.
+          CONCATENATE cc_c     cc_quan lv_cont INTO lc_field2.
+        ELSE.
+          CONCATENATE cc_s     gt_lgtyp-denom  INTO lc_field.
+          CONCATENATE cc_s     cc_quan lv_cont INTO lc_field2.
+        ENDIF.
+
+        ASSIGN COMPONENT lc_field  OF STRUCTURE <ls_table> TO <l_field>.
+        ASSIGN COMPONENT lc_field2 OF STRUCTURE gt_salida  TO <l_field2>.
+        <l_field2> = <l_field>.
+
+*       Actualizo el FIELDCAT
+        READ TABLE gt_fieldcat INTO ls_fieldcat WITH KEY fieldname = lc_field.
+        IF sy-subrc EQ 0.
+          lv_idx = sy-tabix.
+          ls_fieldcat-fieldname  = lc_field2.
+          ls_fieldcat-qfieldname = lc_field_alt.
+          MODIFY gt_fieldcat FROM ls_fieldcat INDEX lv_idx.
+        ENDIF.
+
+      ENDDO.
+
+    ENDLOOP.
+
+    ASSIGN COMPONENT cc_err_dm OF STRUCTURE <ls_table> TO <l_field>.
+    ASSIGN COMPONENT cc_err_dm OF STRUCTURE gt_salida  TO <l_field2>.
+    <l_field2> = <l_field>.
+
+    gt_salida-unid1 = p_msehi.
+
+    APPEND gt_salida.
+
+  ENDLOOP.
+
+ENDFORM.                    " PASAR_TABLA_DINAMICA
+*&---------------------------------------------------------------------*
+*&      Form  COMPLETAR_COLORES
+*&---------------------------------------------------------------------*
+FORM completar_colores .
+
+  DATA: ls_tabcolor  TYPE lvc_s_scol.
+
+  DATA: lc_field_alt TYPE string,
+        lc_field1    TYPE string,
+        lc_field2    TYPE string.
+
+  DATA: lv_cont(1) TYPE n,
+        lv_idx     TYPE i.
+
+  LOOP AT gt_salida.
+
+    lv_idx = sy-tabix.
+
+    CLEAR lv_cont.
+
+    DO cc_times TIMES. "Porque son 8 campos para ingresar cantidad por Tipo de Almacen.
+
+      ADD 1 TO lv_cont.
+
+      CONCATENATE cc_altme     lv_cont INTO lc_field_alt.
+      CONCATENATE cc_c cc_quan lv_cont INTO lc_field1.
+      CONCATENATE cc_s cc_quan lv_cont INTO lc_field2.
+
+      ls_tabcolor-fname = lc_field1.
+      ls_tabcolor-color-col = lv_cont.
+      ls_tabcolor-color-int = 1.
+      ls_tabcolor-color-inv = 1.
+      INSERT ls_tabcolor INTO TABLE gt_salida-tabcolor.
+
+      ls_tabcolor-fname = lc_field2.
+      ls_tabcolor-color-col = lv_cont.
+      ls_tabcolor-color-int = 1.
+      ls_tabcolor-color-inv = 1.
+      INSERT ls_tabcolor INTO TABLE gt_salida-tabcolor.
+
+      ls_tabcolor-fname = lc_field_alt.
+      ls_tabcolor-color-col = lv_cont.
+      ls_tabcolor-color-int = 1.
+      ls_tabcolor-color-inv = 1.
+      INSERT ls_tabcolor INTO TABLE gt_salida-tabcolor.
+
+    ENDDO.
+
+    MODIFY gt_salida INDEX lv_idx.
+
+  ENDLOOP.
+
+ENDFORM.                    " COMPLETAR_COLORES
+*&---------------------------------------------------------------------*
+*&      Module  STATUS_0100  OUTPUT
+*&---------------------------------------------------------------------*
+MODULE status_0100 OUTPUT.
+
+  SET PF-STATUS 'ST_0100'.
+  SET TITLEBAR  'TIT_0100'.
+
+ENDMODULE.                 " STATUS_0100  OUTPUT
+*&---------------------------------------------------------------------*
+*&      Module  ARMAR_ALV_STOCK  OUTPUT
+*&---------------------------------------------------------------------*
+MODULE armar_alv_stock OUTPUT.
+
+  IF grid_stock IS INITIAL.
+
+    CREATE OBJECT container_stock
+      EXPORTING
+        container_name = 'ALV_STOCK'.
+
+    CREATE OBJECT grid_stock
+      EXPORTING
+        i_parent          = container_stock
+      EXCEPTIONS
+        error_cntl_create = 1
+        error_cntl_init   = 2
+        error_cntl_link   = 3
+        error_dp_create   = 4
+        OTHERS            = 5.
+
+    IF sy-subrc NE 0.
+      MESSAGE ID sy-msgid TYPE sy-msgty NUMBER sy-msgno
+      WITH sy-msgv1 sy-msgv2 sy-msgv3 sy-msgv4.
+    ENDIF.
+
+    PERFORM armar_layout_st.
+    PERFORM armar_fieldcat_st.
+
+    CALL METHOD grid_stock->set_table_for_first_display
+      EXPORTING
+        is_layout                     = gs_layout_stock
+        i_save                        = 'A'
+      CHANGING
+        it_outtab                     = gt_salida2[]
+*       it_sort                       = gt_layout_sort
+        it_fieldcatalog               = gt_fieldcat_st[]
+      EXCEPTIONS
+        invalid_parameter_combination = 1
+        program_error                 = 2
+        too_many_lines                = 3
+        OTHERS                        = 4.
+
+  ELSE.
+
+    CALL METHOD grid_stock->refresh_table_display
+      EXCEPTIONS
+        finished = 1
+        OTHERS   = 2.
+
+  ENDIF.
+
+ENDMODULE.                 " ARMAR_ALV_STOCK  OUTPUT
+*&---------------------------------------------------------------------*
+*&      Module  ARMAR_ALV_PED  OUTPUT
+*&---------------------------------------------------------------------*
+MODULE armar_alv_ped OUTPUT.
+
+  IF grid_ped IS INITIAL.
+
+    CREATE OBJECT container_ped
+      EXPORTING
+        container_name = 'ALV_PED'.
+
+    CREATE OBJECT grid_ped
+      EXPORTING
+        i_parent          = container_ped
+      EXCEPTIONS
+        error_cntl_create = 1
+        error_cntl_init   = 2
+        error_cntl_link   = 3
+        error_dp_create   = 4
+        OTHERS            = 5.
+
+    IF sy-subrc NE 0.
+      MESSAGE ID sy-msgid TYPE sy-msgty NUMBER sy-msgno
+      WITH sy-msgv1 sy-msgv2 sy-msgv3 sy-msgv4.
+    ENDIF.
+
+    PERFORM armar_layout_ped.
+    PERFORM armar_fieldcat_ped.
+
+    CREATE OBJECT gr_event_handler .
+    SET HANDLER gr_event_handler->handle_double_click FOR grid_ped.
+
+    CALL METHOD grid_ped->set_table_for_first_display
+      EXPORTING
+        is_layout                     = gs_layout_ped
+        i_save                        = 'A'
+      CHANGING
+        it_outtab                     = gt_salida3[]
+        it_fieldcatalog               = gt_fieldcat_ped[]
+      EXCEPTIONS
+        invalid_parameter_combination = 1
+        program_error                 = 2
+        too_many_lines                = 3
+        OTHERS                        = 4.
+
+  ELSE.
+
+    CALL METHOD grid_ped->refresh_table_display
+      EXCEPTIONS
+        finished = 1
+        OTHERS   = 2.
+
+  ENDIF.
+
+ENDMODULE.                 " ARMAR_ALV_PED  OUTPUT
+*&---------------------------------------------------------------------*
+*&      Module  USER_COMMAND_0100  INPUT
+*&---------------------------------------------------------------------*
+MODULE user_command_0100 INPUT.
+
+  CASE sy-ucomm.
+    WHEN 'BACK' OR 'EXIT' OR 'CANCEL'.
+      LEAVE TO SCREEN 0.
+    WHEN 'MOTIVO'.                        "DSS - WM-0195 - 07/05/2015 --- inicio
+      CALL SCREEN 200  STARTING AT 1  1
+                         ENDING   AT 30 5.
+      IF ok_code = 'ACEPTAR'.
+        LOOP AT gt_salida3 WHERE sel EQ 'X'.
+          xabgru = tvagt-abgru.
+        ENDLOOP.
+      ENDIF.                              "DSS - WM-0195 - 07/05/2015 --- fin
+    WHEN 'RECH'.
+      CLEAR gv_err.
+      PERFORM validar_seleccion.
+      CHECK gv_err NE 'X'.
+      PERFORM bloquear_posiciones.
+      CHECK gv_err NE 'X'. "Se realiza toda la busqueda inicial nuevamente
+      gv_bloq = 'X'.
+      PERFORM actualizar_salida.
+  ENDCASE.
+
+ENDMODULE.                 " USER_COMMAND_0100  INPUT
+*&---------------------------------------------------------------------*
+*&      Form  ARMAR_LAYOUT_ST
+*&---------------------------------------------------------------------*
+FORM armar_layout_st .
+
+  gs_layout_stock-cwidth_opt = 'X'.
+  gs_layout_stock-zebra      = 'X'.
+  gs_layout_stock-sel_mode   = 'A'.
+  gs_layout_stock-grid_title = TEXT-t01.
+  gs_layout_stock-ctab_fname = 'TABCOLOR'.
+
+ENDFORM.                    " ARMAR_LAYOUT_ST
+*&---------------------------------------------------------------------*
+*&      Form  ARMAR_FIELDCAT_ST
+*&---------------------------------------------------------------------*
+FORM armar_fieldcat_st .
+
+  DATA: lv_lines TYPE i.
+
+  gt_fieldcat_st[] = gt_fieldcat[]. "Copio el Fieldcat de la primera pantalla (el fcat orientado a objetos)
+
+  DESCRIBE TABLE gt_fieldcat_st LINES lv_lines.
+  lv_lines = lv_lines - gv_cont.
+
+* Me quedo solo con los campos variables
+  LOOP AT gt_fieldcat_st FROM 1 TO lv_lines.
+    SUBTRACT 1 FROM lv_lines.
+* INI MOD SYS
+    IF gt_fieldcat_st-fieldname NE 'MATNR'.
+      DELETE gt_fieldcat_st.
+    ENDIF.
+*END MOD SYS
+  ENDLOOP.
+
+  LOOP AT gt_fieldcat_st.
+    gt_fieldcat_st-tabname = 'GT_SALIDA2'.
+    IF gt_fieldcat_st-fieldname(5) = 'SQUAN'.
+      gt_fieldcat_st-do_sum = 'X'.
+    ENDIF.
+    MODIFY gt_fieldcat_st.
+  ENDLOOP.
+
+ENDFORM.                    " ARMAR_FIELDCAT_ST
+*&---------------------------------------------------------------------*
+*&      Form  handle_double_click
+*&---------------------------------------------------------------------*
+FORM handle_double_click USING p_row
+                               p_column.
+
+  IF p_column EQ 'VBELN'.
+    READ TABLE gt_salida3 INDEX p_row+23(10).
+    IF sy-subrc EQ 0.
+      CALL FUNCTION 'CONVERSION_EXIT_ALPHA_INPUT'
+        EXPORTING
+          input  = gt_salida3-vbeln
+        IMPORTING
+          output = gt_salida3-vbeln.
+      SET PARAMETER ID 'AUN' FIELD gt_salida3-vbeln.
+      CALL TRANSACTION 'VA02' AND SKIP FIRST SCREEN.
+    ENDIF.
+  ENDIF.
+
+ENDFORM.                    "handle_double_click
+*&---------------------------------------------------------------------*
+*&      Form  ARMAR_LAYOUT_PED
+*&---------------------------------------------------------------------*
+FORM armar_layout_ped .
+
+  gs_layout_ped-cwidth_opt = 'X'.
+  gs_layout_ped-zebra      = 'X'.
+  gs_layout_ped-grid_title = TEXT-t02.
+  gs_layout_ped-sel_mode   = 'A'.
+  gs_layout_ped-ctab_fname = 'TABCOLOR'.
+
+ENDFORM.                    " ARMAR_LAYOUT_PED
+*&---------------------------------------------------------------------*
+*&      Form  ARMAR_FIELDCAT_PED
+*&---------------------------------------------------------------------*
+FORM armar_fieldcat_ped .
+
+  DATA: lv_cont(1)  TYPE n,
+        lc_field(6).
+
+  CLEAR gt_fieldcat_ped.
+  gt_fieldcat_ped-fieldname = 'VBELN'.
+  gt_fieldcat_ped-tabname   = 'GT_SALIDA3'.
+  gt_fieldcat_ped-ref_field = 'VBELN'.
+  gt_fieldcat_ped-ref_table = 'VBAK'.
+  APPEND gt_fieldcat_ped.
+
+  CLEAR gt_fieldcat_ped.
+  gt_fieldcat_ped-fieldname = 'POSNR'.
+  gt_fieldcat_ped-tabname   = 'GT_SALIDA3'.
+  gt_fieldcat_ped-ref_field = 'POSNR'.
+  gt_fieldcat_ped-ref_table = 'VBAP'.
+  APPEND gt_fieldcat_ped.
+
+  CLEAR gt_fieldcat_ped.
+  gt_fieldcat_ped-fieldname = 'AUDAT'.
+  gt_fieldcat_ped-tabname   = 'GT_SALIDA3'.
+  gt_fieldcat_ped-ref_field = 'AUDAT'.
+  gt_fieldcat_ped-ref_table = 'VBAK'.
+  APPEND gt_fieldcat_ped.
+
+  CLEAR gt_fieldcat_ped.
+  gt_fieldcat_ped-fieldname = 'VKORG'.
+  gt_fieldcat_ped-tabname   = 'GT_SALIDA3'.
+  gt_fieldcat_ped-ref_field = 'VKORG'.
+  gt_fieldcat_ped-ref_table = 'VBAK'.
+  APPEND gt_fieldcat_ped.
+
+  CLEAR gt_fieldcat_ped.
+  gt_fieldcat_ped-fieldname = 'VTWEG'.
+  gt_fieldcat_ped-tabname   = 'GT_SALIDA3'.
+  gt_fieldcat_ped-ref_field = 'VTWEG'.
+  gt_fieldcat_ped-ref_table = 'VBAK'.
+  APPEND gt_fieldcat_ped.
+
+  CLEAR gt_fieldcat_ped.
+  gt_fieldcat_ped-fieldname = 'AUART'.
+  gt_fieldcat_ped-tabname   = 'GT_SALIDA3'.
+  gt_fieldcat_ped-ref_field = 'AUART'.
+  gt_fieldcat_ped-ref_table = 'VBAK'.
+  APPEND gt_fieldcat_ped.
+
+  CLEAR gt_fieldcat_ped.
+  gt_fieldcat_ped-fieldname = 'VDATU'.
+  gt_fieldcat_ped-tabname   = 'GT_SALIDA3'.
+  gt_fieldcat_ped-ref_field = 'VDATU'.
+  gt_fieldcat_ped-ref_table = 'VBAK'.
+  APPEND gt_fieldcat_ped.
+
+  CLEAR gt_fieldcat_ped.
+  gt_fieldcat_ped-fieldname = 'KUNNR'.
+  gt_fieldcat_ped-tabname   = 'GT_SALIDA3'.
+  gt_fieldcat_ped-ref_field = 'KUNNR'.
+  gt_fieldcat_ped-ref_table = 'VBAK'.
+  APPEND gt_fieldcat_ped.
+
+  CLEAR gt_fieldcat_ped.
+  gt_fieldcat_ped-fieldname = 'NAME1'.
+  gt_fieldcat_ped-tabname   = 'GT_SALIDA3'.
+  gt_fieldcat_ped-ref_field = 'NAME1'.
+  gt_fieldcat_ped-ref_table = 'KNA1'.
+  APPEND gt_fieldcat_ped.
+
+  CLEAR gt_fieldcat_ped.
+  gt_fieldcat_ped-coltext   = 'Cant.Ped.'.
+  gt_fieldcat_ped-fieldname = 'KWMENG'.
+  gt_fieldcat_ped-tabname   = 'GT_SALIDA3'.
+  gt_fieldcat_ped-ref_field = 'KWMENG'.
+  gt_fieldcat_ped-ref_table = 'VBAP'.
+  gt_fieldcat_ped-qfieldname = 'UNID1'.
+  APPEND gt_fieldcat_ped.
+
+  CLEAR gt_fieldcat_ped.
+  gt_fieldcat_ped-fieldname = 'UNID1'.
+  gt_fieldcat_ped-tabname   = 'GT_SALIDA3'.
+  gt_fieldcat_ped-ref_field = 'ALTME'.
+  gt_fieldcat_ped-ref_table = 'LTAP'.
+  APPEND gt_fieldcat_ped.
+
+  LOOP AT gt_fieldcat_st.
+    MOVE-CORRESPONDING gt_fieldcat_st TO gt_fieldcat_ped.
+    gt_fieldcat_ped-tabname = 'GT_SALIDA3'.
+    APPEND gt_fieldcat_ped.
+  ENDLOOP.
+
+  CLEAR lv_cont.
+  DO cc_times TIMES.
+    ADD 1 TO lv_cont.
+    CONCATENATE cc_s cc_quan lv_cont INTO lc_field.
+    DELETE gt_fieldcat_ped WHERE fieldname EQ lc_field.
+    DELETE gt_fieldcat_ped WHERE fieldname EQ  'MATNR'.
+  ENDDO.
+
+  DELETE gt_fieldcat_ped WHERE fieldname EQ 'TABCOLOR'.
+
+ENDFORM.                    " ARMAR_FIELDCAT_PED
+*&---------------------------------------------------------------------*
+*&      Form  CALCULAR_CANT_PED
+*&---------------------------------------------------------------------*
+FORM calcular_cant_ped CHANGING sal STRUCTURE gt_salida3.
+
+  DATA: lt_aux       LIKE gt_total OCCURS 0 WITH HEADER LINE.
+
+  DATA: ls_total     LIKE gt_total.
+
+  DATA: lc_field_c   TYPE string,
+        lc_field_alt TYPE string,
+        lv_sum_cant  TYPE lqua-verme,
+        lv_altme     TYPE ltap-altme,
+        ret          TYPE sy-subrc,
+        lv_idx       TYPE i.
+
+  DATA: lc_field  TYPE string,
+        lc_field2 TYPE string.
+
+  DATA: lv_cont(1)  TYPE n.
+
+  FIELD-SYMBOLS: <ls_table>.
+  FIELD-SYMBOLS: <l_field>.
+  FIELD-SYMBOLS: <l_field2>.
+
+  ASSIGN LOCAL COPY OF INITIAL LINE OF <gt_table> TO <ls_table>.
+
+
+  CLEAR lt_aux. REFRESH lt_aux.
+
+  LOOP AT gt_part_alm WHERE vbeln EQ sal-vbeln
+                        AND posnr EQ sal-posnr.
+    MOVE-CORRESPONDING gt_part_alm TO lt_aux.
+    APPEND lt_aux.
+  ENDLOOP.
+
+  LOOP AT lt_aux.
+
+    ls_total = lt_aux.
+
+    AT NEW lgtyp.                                        "#EC CI_SORTED
+
+      CLEAR: lc_field_c,
+             lv_sum_cant.
+
+      LOOP AT gt_lgtyp WHERE lgtyp1 EQ ls_total-lgtyp
+                          OR lgtyp2 EQ ls_total-lgtyp
+                          OR lgtyp3 EQ ls_total-lgtyp
+                          OR lgtyp4 EQ ls_total-lgtyp.
+        CONCATENATE cc_c gt_lgtyp-denom     INTO lc_field_c.
+        CONCATENATE cc_altme gt_lgtyp-denom INTO lc_field_alt.
+        EXIT.
+      ENDLOOP.
+
+      IF sy-subrc NE 0.
+        MESSAGE s057(zwm) WITH ls_total-lgtyp s_werks-low s_lgort-low 'ZTBWM_EVAL_STOCK' DISPLAY LIKE 'E'.
+        STOP.
+      ENDIF.
+
+    ENDAT.
+
+    ADD ls_total-cant TO lv_sum_cant.
+
+    AT END OF lgtyp.                                     "#EC CI_SORTED
+
+*     Unidad de Salida por Tipo de Almacen
+      PERFORM unit_conv USING lv_sum_cant ls_total-matnr gt_lgtyp-altme1
+                     CHANGING lv_sum_cant
+                              ret.
+      IF ret EQ 0.
+        lv_altme = gt_lgtyp-altme1.
+      ELSEIF ret NE 0 AND NOT gt_lgtyp-altme2 IS INITIAL.
+        PERFORM unit_conv USING lv_sum_cant ls_total-matnr gt_lgtyp-altme2
+                    CHANGING lv_sum_cant
+                             ret.
+        IF ret EQ 0.
+          lv_altme = gt_lgtyp-altme2.
+        ELSEIF ret NE 0 AND NOT gt_lgtyp-altme3 IS INITIAL.
+          PERFORM unit_conv USING lv_sum_cant ls_total-matnr gt_lgtyp-altme3
+                                   CHANGING lv_sum_cant
+                                            ret.
+          IF ret EQ 0.
+            lv_altme = gt_lgtyp-altme3.
+          ELSE.
+            lv_altme = 'L'.
+          ENDIF.
+        ENDIF.
+      ENDIF.
+
+      ASSIGN COMPONENT lc_field_alt OF STRUCTURE <ls_table> TO <l_field>.
+      <l_field> = lv_altme.
+
+*     Cant.Ped. por Tipo de Almacen
+      ASSIGN COMPONENT lc_field_c OF STRUCTURE <ls_table> TO <l_field>.
+      <l_field> = lv_sum_cant.
+
+    ENDAT.
+
+  ENDLOOP.
+
+* Lo paso a la Tabla estatica
+  CLEAR lv_cont.
+  LOOP AT gt_lgtyp.
+
+    ADD 1 TO lv_cont.
+
+    CONCATENATE cc_altme gt_lgtyp-denom INTO lc_field.
+    CONCATENATE cc_altme lv_cont        INTO lc_field_alt.
+
+    ASSIGN COMPONENT lc_field     OF STRUCTURE <ls_table> TO <l_field>.
+    ASSIGN COMPONENT lc_field_alt OF STRUCTURE sal        TO <l_field2>.
+    <l_field2> = <l_field>.
+
+    CONCATENATE cc_c     gt_lgtyp-denom  INTO lc_field.
+    CONCATENATE cc_c     cc_quan lv_cont INTO lc_field2.
+
+    ASSIGN COMPONENT lc_field  OF STRUCTURE <ls_table> TO <l_field>.
+    ASSIGN COMPONENT lc_field2 OF STRUCTURE sal        TO <l_field2>.
+    <l_field2> = <l_field>.
+
+  ENDLOOP.
+
+ENDFORM.                    " CALCULAR_CANT_PED
+*&---------------------------------------------------------------------*
+*&      Form  VALIDAR_SELECCION
+*&---------------------------------------------------------------------*
+FORM validar_seleccion .
+
+  DATA: lt_index TYPE lvc_t_row,
+        ls_index TYPE lvc_s_row,
+        lt_rowno TYPE lvc_t_roid.
+
+
+  LOOP AT gt_salida3.
+    CLEAR gt_salida3-sel.
+    MODIFY gt_salida3.
+  ENDLOOP.
+
+  CALL METHOD grid_ped->get_selected_rows
+    IMPORTING
+      et_index_rows = lt_index
+      et_row_no     = lt_rowno.
+
+  LOOP AT lt_index INTO ls_index.
+    READ TABLE gt_salida3 INDEX ls_index-index.
+    IF sy-subrc EQ 0.
+      gt_salida3-sel = 'X'.
+      MODIFY gt_salida3 INDEX ls_index-index.
+    ENDIF.
+  ENDLOOP.
+
+  LOOP AT gt_salida3 WHERE sel EQ 'X'.
+    EXIT.
+  ENDLOOP.
+  IF sy-subrc NE 0.
+    gv_err = 'X'.
+    MESSAGE s058(zwm) DISPLAY LIKE 'E'.
+  ENDIF.
+
+ENDFORM.                    " VALIDAR_SELECCION
+*&---------------------------------------------------------------------*
+*&      Form  BLOQUEAR_POSICIONES
+*&---------------------------------------------------------------------*
+FORM bloquear_posiciones .
+
+  DATA: ls_or_headx TYPE bapisdh1x,
+        lt_return   TYPE STANDARD TABLE OF bapiret2 WITH HEADER LINE,
+        lt_items    TYPE STANDARD TABLE OF bapisditm WITH HEADER LINE,
+        lt_itemsx   TYPE STANDARD TABLE OF bapisditmx WITH HEADER LINE.
+
+  LOOP AT gt_salida3 WHERE sel EQ 'X'.
+
+    CLEAR: ls_or_headx,
+           lt_return,
+           lt_items,
+           lt_itemsx.
+
+    REFRESH: lt_return,
+             lt_items,
+             lt_itemsx.
+
+    ls_or_headx-updateflag = cc_u.
+    lt_items-itm_number = gt_salida3-posnr.
+    lt_items-reason_rej = tvagt-abgru.      "DSS - WM-0195 - 07/05/2015
+    APPEND lt_items.
+
+    lt_itemsx-itm_number = gt_salida3-posnr.
+    lt_itemsx-reason_rej = cc_x.
+    lt_itemsx-updateflag = cc_u.
+    APPEND lt_itemsx.
+
+    CALL FUNCTION 'BAPI_SALESORDER_CHANGE'
+      EXPORTING
+        salesdocument    = gt_salida3-vbeln
+        order_header_inx = ls_or_headx
+      TABLES
+        return           = lt_return[]
+        order_item_in    = lt_items[]
+        order_item_inx   = lt_itemsx[].
+
+    LOOP AT lt_return WHERE type EQ 'E' OR type EQ 'A'.
+      MESSAGE ID lt_return-id TYPE 'W'
+              NUMBER lt_return-number
+              WITH lt_return-message_v1 lt_return-message_v2
+                   lt_return-message_v3 lt_return-message_v4
+              DISPLAY LIKE 'E'.
+    ENDLOOP.
+    IF sy-subrc EQ 0. "Sale para recargar los datos modificados (si es que modifico alguno en este momento)
+      LEAVE TO SCREEN 0.
+    ENDIF.
+
+    LOOP AT lt_return WHERE type EQ 'W'.
+      MESSAGE ID lt_return-id TYPE lt_return-type
+              NUMBER lt_return-number
+              WITH lt_return-message_v1 lt_return-message_v2
+                   lt_return-message_v3 lt_return-message_v4.
+    ENDLOOP.
+
+    READ TABLE lt_return WITH KEY id     = 'V1'
+                                  number = '311'.
+    IF sy-subrc EQ 0.
+      CALL FUNCTION 'BAPI_TRANSACTION_COMMIT'
+        EXPORTING
+          wait = 'X'.
+    ENDIF.
+
+  ENDLOOP.
+
+ENDFORM.                    " BLOQUEAR_POSICIONES
+*&---------------------------------------------------------------------*
+*&      Form  ACTUALIZAR_SALIDA
+*&---------------------------------------------------------------------*
+FORM actualizar_salida .
+
+  DATA: lv_cont(1)  TYPE n.
+
+  DATA: lc_field     TYPE string.
+
+  DATA: lv_idx    TYPE i.
+
+  FIELD-SYMBOLS: <field>.
+  FIELD-SYMBOLS: <field2>.
+
+  LOOP AT gt_salida3 WHERE sel EQ 'X'.
+
+    LOOP AT gt_salida2.
+
+      lv_idx = sy-tabix.
+
+      CLEAR lv_cont.
+
+      DO cc_times TIMES. "Porque son 8 campos para ingresar cantidad por Tipo de Almacen.
+
+        ADD 1 TO lv_cont.
+
+        CONCATENATE cc_c cc_quan lv_cont INTO lc_field.
+        ASSIGN COMPONENT lc_field OF STRUCTURE gt_salida3 TO <field>.
+        ASSIGN COMPONENT lc_field OF STRUCTURE gt_salida2 TO <field2>.
+        <field2> = <field2> - <field>.
+
+      ENDDO.
+
+      MODIFY gt_salida2 INDEX lv_idx.
+
+    ENDLOOP.
+
+  ENDLOOP.
+
+  DELETE gt_salida3 WHERE sel EQ 'X'.
+
+ENDFORM.                    " ACTUALIZAR_SALIDA
+*&---------------------------------------------------------------------*
+*&      Module  STATUS_0200  OUTPUT
+*&---------------------------------------------------------------------*
+*       text
+*----------------------------------------------------------------------*
+MODULE status_0200 OUTPUT.
+  SET PF-STATUS '200'.
+
+ENDMODULE.                 " STATUS_0200  OUTPUT
+*&---------------------------------------------------------------------*
+*&      Module  USER_COMMAND_0200  INPUT
+*&---------------------------------------------------------------------*
+*       text
+*----------------------------------------------------------------------*
+MODULE user_command_0200 INPUT.
+  CASE sy-ucomm.
+    WHEN 'CERRAR' OR 'ACEPTAR'.
+      SET SCREEN 0.
+      LEAVE SCREEN.
+  ENDCASE.
+ENDMODULE.                 " USER_COMMAND_0200  INPUT
